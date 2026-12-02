@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -185,9 +186,19 @@ def test_benchmark_submission_and_read_only_scoring(tmp_path):
     data = benchmark / "data" / "eval" / "final_exam" / "grading"
     grading.mkdir(parents=True)
     data.mkdir(parents=True)
-    references = Path(__file__).resolve().parents[2] / ".codex-tasks" / "ref-m6a"
-    for filename in ("score_task.py", "registration.py"):
-        shutil.copyfile(references / filename, grading / filename)
+    repo_root = Path(__file__).resolve().parents[2]
+    env_bench = Path(os.environ["GONGTU_BENCHMARK_ROOT"]) if os.environ.get("GONGTU_BENCHMARK_ROOT") else None
+    candidates = [
+        *([] if env_bench is None else [env_bench / "app" / "grading"]),
+        repo_root.parent / "gongtu-agent" / "app" / "grading",
+        repo_root / ".codex-tasks" / "ref-m6a",
+    ]
+    references = next((p for p in candidates if (p / "score_task.py").is_file() and (p / "registration.py").is_file()), None)
+    if references is not None:
+        for filename in ("score_task.py", "registration.py"):
+            shutil.copyfile(references / filename, grading / filename)
+    else:
+        pytest.skip("Read-only gongtu-agent grading scorer not available on this host")
     (data / "reference_geometry.json").write_text(json.dumps({"subscores": slots}), encoding="utf-8")
     contract = {"frozen": True, "tolerance": {"values": {"endpoint_px": .1, "point_marker_px": .1}}}
     (data / "contract.json").write_text(json.dumps(contract), encoding="utf-8")
