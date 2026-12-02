@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light">
+  <title>机械制图 · 跟着逐笔画</title>
+  <style>
+    :root { color-scheme: light; --page: #f5f5f7; --ink: #1d1d1f; --muted: #626269; --blue: #0071e3; --border: #e5e5ea; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--page); color: var(--ink); }
+    body, button, select, input { font: 400 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+    button, select, label { -webkit-tap-highlight-color: transparent; }
+    button, select { color: inherit; }
+    button { border: 0; cursor: pointer; }
+    button:disabled { cursor: default; opacity: .38; }
+    button:focus-visible, select:focus-visible, input:focus-visible, svg:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+    .app { height: 100vh; height: 100svh; display: flex; flex-direction: column; overflow: hidden; }
+    .content { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; }
+    .shell { max-width: 1080px; margin: 0 auto; padding: 14px 10px 18px; }
+    h1 { margin: 0; font-size: clamp(22px, 3.2vw, 32px); line-height: 1.25; letter-spacing: -.025em; font-weight: 650; overflow-wrap: anywhere; }
+    .subtitle { margin: 6px 0 12px; color: var(--muted); font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+    .drawing-card { background: #fff; border: 1px solid var(--border); border-radius: 18px; overflow: hidden; }
+    .canvas-tools { min-height: 54px; padding: 5px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid #f0f0f3; }
+    .aux-control { min-height: 44px; display: inline-flex; gap: 8px; align-items: center; cursor: pointer; padding: 0 3px; white-space: nowrap; }
+    .aux-control input { appearance: none; -webkit-appearance: none; width: 42px; height: 26px; margin: 0; border: 0; border-radius: 15px; background: #c9c9d0; position: relative; flex: 0 0 auto; cursor: pointer; }
+    .aux-control input::after { content: ""; width: 20px; height: 20px; position: absolute; top: 3px; left: 3px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0002; }
+    .aux-control input:checked { background: var(--blue); }
+    .aux-control input:checked::after { transform: translateX(16px); }
+    .aux-control input:disabled { opacity: .42; cursor: default; }
+    .zoom-tools { display: flex; align-items: center; gap: 4px; }
+    .tool-button { min-width: 44px; min-height: 44px; padding: 0 10px; border-radius: 11px; background: #f5f5f7; }
+    .zoom-symbol { font-size: 25px; line-height: 1; }
+    .drawing-viewport { position: relative; overflow: hidden; width: 100%; aspect-ratio: 16 / 10; max-height: 56vh; max-height: 56svh; background: #fff; }
+    .cad-host { position: absolute; border: 1px solid #bcc9d8; border-radius: 10px; overflow: hidden; background: linear-gradient(#d6e1ef,#edf2f8 65%,#fafcff); }
+    .cad-host canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+    .cad-host canvas:active { cursor: grabbing; }
+    .cad-axis { position: absolute; left: 3px; bottom: 3px; width: 58px; height: 58px; pointer-events: none; }
+    .cad-caption { position: absolute; top: 4px; left: 7px; font-size: 11px; color: #46617d; pointer-events: none; }
+    .has-cad-viewer:not(.cad-expanded) [data-view="iso"] { visibility: hidden; }
+    .cad-tools { padding: 10px 12px 12px; border-top: 1px solid var(--border); background: #fafbfd; }
+    .cad-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+    .cad-heading h2 { font-size: 17px; margin: 0; }
+    .cad-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; }
+    .cad-grid label { min-width: 0; color: var(--muted); font-size: 16px; }
+    .cad-grid select { width: 100%; min-width: 0; min-height: 44px; border: 1px solid #d3dbe5; border-radius: 9px; background: white; padding: 4px 2px; font-size: 16px; }
+    .cad-buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .cad-tools button { min-height: 44px; min-width: 44px; padding: 8px 11px; border: 1px solid #d3dbe5; border-radius: 10px; background: white; font-size: 16px; }
+    .cad-tools button[aria-pressed="true"] { color: #0061b9; background: #e7f2ff; border-color: #9bc5ed; }
+    .cad-tools .cad-download { color: white; background: #0071e3; border-color: #0071e3; }
+    .cad-help { margin: 8px 0 0; color: var(--muted); font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+    .cad-expanded-box { padding: 0 12px 12px; background: #fafbfd; }
+    .cad-expanded-box .cad-host { position: relative; width: 100%; height: clamp(280px,44vh,490px); }
+    #drawing { width: 100%; height: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+    #drawing.is-dragging { cursor: grabbing; }
+    #source-highlights, #drawing-pen, #pen-halo { pointer-events: none; }
+    .step-details { margin-top: 9px; padding: 12px 14px; border-radius: 16px; background: #fff; border: 1px solid var(--border); }
+    .step-kicker { margin: 0 0 3px; font-size: 16px; color: var(--blue); font-weight: 550; }
+    .step-title { margin: 0 0 5px; font-size: 19px; line-height: 1.35; }
+    .step-description { margin: 0; font-size: 16px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .gesture-hint { margin: 8px 2px 0; color: var(--muted); font-size: 16px; line-height: 1.5; }
+    .lesson-note { margin: 8px 2px 0; color: var(--muted); font-size: 16px; line-height: 1.6; }
+    .lesson-note summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+    .lesson-note p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .player { flex: 0 0 auto; position: sticky; bottom: 0; z-index: 5; padding: 8px 10px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: #fafafc; border-top: 1px solid #dedee4; }
+    .player-inner { max-width: 1048px; margin: 0 auto; }
+    .transport { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+    .stroke-button { min-width: 72px; min-height: 50px; padding: 10px 11px; border-radius: 13px; background: #e9e9ee; white-space: nowrap; }
+    .play-button { min-height: 50px; padding: 10px 12px; border-radius: 13px; background: var(--blue); color: #fff; font-size: 17px; font-weight: 600; white-space: nowrap; }
+    .progress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+    #timeline-progress { width: 100%; min-width: 0; height: 44px; margin: 0; accent-color: var(--blue); cursor: pointer; }
+    .progress-clock { font-size: 16px; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .extra-controls { display: grid; grid-template-columns: minmax(0, 1fr) 74px 56px 84px; gap: 6px; }
+    .extra-controls select, .extra-controls button { width: 100%; min-height: 44px; min-width: 0; border: 1px solid #dcdce2; border-radius: 11px; background: #fff; font-size: 16px; }
+    .extra-controls select { padding: 8px 20px 8px 8px; text-overflow: ellipsis; }
+    .extra-controls button { padding: 8px 3px; white-space: nowrap; }
+    .extra-controls label { min-width: 0; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    [hidden] { display: none !important; }
+    @media (min-width: 680px) { .shell { padding: 20px 20px 24px; } .player { padding-left: 20px; padding-right: 20px; } .canvas-tools { padding-left: 14px; padding-right: 14px; } .extra-controls { grid-template-columns: minmax(0, 1fr) 100px 80px 100px; } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <main class="content" id="lesson-content">
+      <div class="shell">
+        <header><h1 id="lesson-title"></h1><p class="subtitle" id="lesson-subtitle"></p></header>
+        <section class="drawing-card" aria-label="四视图共用图纸">
+          <div class="canvas-tools">
+            <label class="aux-control" for="aux-toggle"><input type="checkbox" id="aux-toggle" checked><span>辅助线</span></label>
+            <div class="zoom-tools" aria-label="暂停后缩放整张图纸">
+              <button class="tool-button zoom-symbol" id="zoom-out" type="button" aria-label="缩小整张图纸">−</button>
+              <button class="tool-button zoom-symbol" id="zoom-in" type="button" aria-label="放大整张图纸">+</button>
+              <button class="tool-button" id="fit-view" type="button" aria-label="暂停并适应整张图纸">适应</button>
+            </div>
+          </div>
+          <div class="drawing-viewport" id="drawing-viewport">
+            <svg id="drawing" xmlns="http://www.w3.org/2000/svg" role="img" tabindex="0" aria-labelledby="drawing-title" aria-describedby="gesture-hint" preserveAspectRatio="xMidYMid meet">
+              <title id="drawing-title">同一张图纸上的投影作图过程</title>
+              <g id="scene-elements"></g>
+              <g id="source-highlights" aria-hidden="true"></g>
+              <circle id="pen-halo" cx="0" cy="0" r="12" fill="#0071e3" opacity=".13" display="none" aria-hidden="true"></circle>
+              <circle id="drawing-pen" cx="0" cy="0" r="5" fill="#0071e3" stroke="#ffffff" stroke-width="1.5" vector-effect="non-scaling-stroke" display="none" aria-hidden="true"></circle>
+            </svg>
+            <div id="cad-host" class="cad-host" hidden>
+              <canvas id="cad-canvas" tabindex="0" aria-label="可旋转、平移和缩放的三维模型"></canvas>
+              <span class="cad-caption">三维 · 拖动旋转</span>
+              <svg class="cad-axis" id="cad-axis" viewBox="0 0 62 62" aria-hidden="true">
+                <line id="cad-axis-x" x1="28" y1="30" x2="49" y2="30" stroke="#bf4a43" stroke-width="2"/><text id="cad-axis-label-x" x="53" y="34" fill="#a33c36" font-size="11">X</text>
+                <line id="cad-axis-y" x1="28" y1="30" x2="28" y2="9" stroke="#40845f" stroke-width="2"/><text id="cad-axis-label-y" x="28" y="7" fill="#32704d" font-size="11">Y</text>
+                <line id="cad-axis-z" x1="28" y1="30" x2="7" y2="30" stroke="#397cb7" stroke-width="2"/><text id="cad-axis-label-z" x="2" y="34" fill="#2c679b" font-size="11">Z</text>
+              </svg>
+            </div>
+          </div>
+          <section id="cad-tools" class="cad-tools" aria-label="只操作三维模型，不改变二维视图" hidden>
+            <div class="cad-heading"><h2>三维模型</h2><button id="cad-expand" type="button">展开三维</button></div>
+            <div class="cad-grid">
+              <label for="cad-preset">三维视向<select id="cad-preset"><option value="iso">等轴测</option><option value="front">主视</option><option value="rear">后视</option><option value="left">左视</option><option value="right">右视</option><option value="top">俯视</option><option value="bottom">仰视</option><option value="custom" disabled>自由旋转</option></select></label>
+              <label for="cad-projection">投影方式<select id="cad-projection"><option value="orthographic">正交</option><option value="perspective">透视</option></select></label>
+              <label for="cad-display">显示方式<select id="cad-display"><option value="shaded-edges">着色带边</option><option value="shaded">着色</option><option value="wireframe">线框</option></select></label>
+            </div>
+            <div class="cad-buttons"><button id="cad-rotate" type="button" aria-pressed="true">旋转</button><button id="cad-pan" type="button" aria-pressed="false">平移</button><button id="cad-minus" type="button" aria-label="缩小三维模型">−</button><button id="cad-plus" type="button" aria-label="放大三维模型">+</button><button id="cad-fit" type="button">适应</button><button id="cad-reset" type="button">重置</button><button id="cad-download" class="cad-download" type="button" hidden>下载 STEP</button></div>
+            <p id="cad-status" class="cad-help"></p><p class="cad-help">模型区：单指旋转；双指平移与缩放。鼠标中键／右键平移，滚轮缩放。三维视向仅改变模型，二维图纸保持原位。</p>
+          </section>
+          <div id="cad-expanded-box" class="cad-expanded-box" hidden></div>
+        </section>
+        <section class="step-details" id="step-details" aria-live="polite" aria-atomic="true">
+          <p class="step-kicker" id="step-kicker"></p>
+          <h2 class="step-title" id="step-title"></h2>
+          <p class="step-description" id="step-description"></p>
+        </section>
+        <p class="gesture-hint" id="gesture-hint">暂停后可拖动或双指缩放；点“适应”查看全图。</p>
+        <details class="lesson-note" id="lesson-note-box"><summary>作图说明</summary><p id="lesson-note"></p></details>
+        <noscript><p>请在支持 JavaScript 的浏览器中打开文件，以查看逐笔作图过程。</p></noscript>
+      </div>
+    </main>
+    <footer class="player" aria-label="逐笔作图控制">
+      <div class="player-inner">
+        <div class="transport">
+          <button class="stroke-button" id="step-prev" type="button">上一笔</button>
+          <button class="play-button" id="play-pause" type="button" aria-pressed="false">开始作图</button>
+          <button class="stroke-button" id="step-next" type="button">下一笔</button>
+        </div>
+        <div class="progress-row">
+          <label class="sr-only" for="timeline-progress">作图进度</label>
+          <input id="timeline-progress" type="range" min="0" max="1" step="1" value="0">
+          <span class="progress-clock" id="progress-clock">00:00 / 00:00</span>
+        </div>
+        <div class="extra-controls">
+          <label for="step-select"><span class="sr-only">跳转作图阶段</span><select id="step-select"></select></label>
+          <label for="speed-select"><span class="sr-only">播放倍速</span><select id="speed-select"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+          <button id="from-start" type="button">从头</button>
+          <button id="show-complete" type="button">完整结果</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+  <script type="application/json" id="lesson-data">__LESSON_JSON__</script>
+  <script>
+  "use strict";
+  __CAD_VIEWER_JS__
+  (() => {
+    const lesson = JSON.parse(document.getElementById("lesson-data").textContent);
+    const byId = id => document.getElementById(id);
+    const svg = byId("drawing"), group = byId("scene-elements"), highlights = byId("source-highlights");
+    const pen = byId("drawing-pen"), penHalo = byId("pen-halo");
+    const NS = "http://www.w3.org/2000/svg";
+    const styles = {
+      given: ["#111111", 2.0, 1], construction: ["#1489ad", .8, .5],
+      transfer: ["#c47a16", 1, .9], solution: ["#111111", 2.2, 1],
+      center: ["#111111", .8, .85], note: ["#374655", 1, 1]
+    };
+    const dashes = {visible: "", hidden: "6 4", center: "12 4 2 4"};
+    const auxLayers = new Set(["construction", "transfer"]);
+    const records = [], recordById = new Map(), targetActions = new Map();
+    let total = 0;
+    const actions = lesson.timeline.actions.map((source, index) => {
+      const action = Object.assign({}, source, {index, startMs: total, drawEndMs: total + source.duration_ms});
+      total += source.duration_ms + source.hold_ms;
+      action.endMs = total;
+      action.targets.forEach(id => targetActions.set(id, index));
+      return action;
+    });
+    const state = {
+      timeMs: 0, durationMs: total, playing: false, speed: 1, stopAt: null,
+      frameId: null, lastFrameTime: null, actionIndex: -1, actionProgress: 0,
+      stepIndex: 0, stage: 0, auxiliary: true, view: "all", userCamera: false,
+      camera: {x: 0, y: 0, width: lesson.scene.width, height: lesson.scene.height}
+    };
+    let lastDescriptionKey = "", lastHighlightKey = "", lastClock = "", lastSize = null, cadViewer = null;
+    const pointers = new Map();
+    let gesture = null;
+    const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+    const setAttrs = (node, attrs) => { for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value)); };
+    const formatPoint = point => point[0] + "," + point[1];
+    const rect = () => svg.getBoundingClientRect();
+
+    document.title = lesson.title + " · 跟着逐笔画";
+    byId("lesson-title").textContent = lesson.title;
+    byId("lesson-subtitle").textContent = lesson.subtitle;
+    byId("drawing-title").textContent = lesson.title;
+    byId("lesson-note").textContent = lesson.note;
+    byId("lesson-note-box").hidden = !lesson.note;
+    byId("drawing-viewport").style.aspectRatio = lesson.scene.width + " / " + lesson.scene.height;
+    if (lesson.mode !== "full") byId("show-complete").textContent = "完整内容";
+
+    function circlePath(element, progress) {
+      const x = element.center[0], y = element.center[1], r = element.radius;
+      if (progress >= 1) return "M " + (x+r) + " " + y + " A " + r + " " + r + " 0 1 1 " + (x-r) + " " + y + " A " + r + " " + r + " 0 1 1 " + (x+r) + " " + y;
+      const angle = Math.PI * 2 * progress;
+      return "M " + (x+r) + " " + y + " A " + r + " " + r + " 0 " + (progress > .5 ? 1 : 0) + " 1 " + (x+r*Math.cos(angle)) + " " + (y+r*Math.sin(angle));
+    }
+    function makeGeometry(element) {
+      if (element.type === "circle") return {totalLength: 2 * Math.PI * element.radius};
+      const lengths = [0], prefixes = [formatPoint(element.points[0])];
+      for (let i = 1; i < element.points.length; i++) {
+        const a = element.points[i-1], b = element.points[i];
+        lengths.push(lengths[i-1] + Math.hypot(b[0]-a[0], b[1]-a[1]));
+        prefixes.push(prefixes[i-1] + " " + formatPoint(b));
+      }
+      return {lengths, prefixes, totalLength: lengths[lengths.length-1]};
+    }
+    for (const element of lesson.scene.elements) {
+      const kind = element.type;
+      const node = document.createElementNS(NS, kind === "point" ? "circle" : kind === "circle" ? "path" : kind);
+      const base = styles[element.layer];
+      const color = element.color ?? base[0], width = element.width ?? base[1], opacity = element.opacity ?? base[2];
+      setAttrs(node, {"data-element-id": element.id, "data-layer": element.layer, "data-stage": element.stage ?? 0, "data-progress": 0, opacity});
+      if (element.view) node.setAttribute("data-view", element.view);
+      let fullGeometry = null;
+      if (kind === "polyline" || kind === "circle") {
+        setAttrs(node, {fill: "none", stroke: color, "stroke-width": width, "stroke-linecap": "butt", "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke"});
+        const dash = dashes[element.line_type ?? (element.layer === "center" ? "center" : "visible")];
+        if (dash) node.setAttribute("stroke-dasharray", dash);
+        fullGeometry = kind === "polyline" ? element.points.map(formatPoint).join(" ") : circlePath(element, 1);
+        node.setAttribute(kind === "polyline" ? "points" : "d", fullGeometry);
+      } else if (kind === "point") {
+        setAttrs(node, {cx: element.at[0], cy: element.at[1], r: element.radius ?? 3, fill: color});
+      } else {
+        const x = element.at[0], y = element.at[1], size = element.size ?? 16;
+        setAttrs(node, {x, y, fill: color, "font-size": size, "font-family": "-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif", "font-weight": element.bold ? "700" : "400", "text-anchor": element.anchor ?? "start", "dominant-baseline": "central"});
+        if (element.rotation) node.setAttribute("transform", "rotate(" + element.rotation + " " + x + " " + y + ")");
+        const lines = element.text.split(/\r\n|\r|\n/);
+        if (lines.length === 1) node.textContent = lines[0];
+        else lines.forEach((line, i) => {
+          const span = document.createElementNS(NS, "tspan");
+          setAttrs(span, {x, y: y + (i - (lines.length-1)/2) * size * 1.2});
+          span.textContent = line;
+          node.appendChild(span);
+        });
+      }
+      group.appendChild(node);
+      const owner = targetActions.has(element.id) ? targetActions.get(element.id) : -1;
+      const record = {element, node, owner, color, width, opacity, fullGeometry, visible: null, progress: null, currentPoint: null};
+      if (owner >= 0 && actions[owner].kind === "draw") record.geometry = makeGeometry(element);
+      records.push(record);
+      recordById.set(element.id, record);
+    }
+
+    function setVisible(record, visible) {
+      if (record.visible === visible) return;
+      record.visible = visible;
+      setAttrs(record.node, {display: visible ? "inline" : "none", "data-visible": visible, "aria-hidden": !visible});
+    }
+    function drawingPoint(record, progress) {
+      const element = record.element;
+      if (element.type === "circle") {
+        const angle = Math.PI * 2 * progress;
+        return {point: [element.center[0] + element.radius*Math.cos(angle), element.center[1] + element.radius*Math.sin(angle)], path: circlePath(element, progress)};
+      }
+      const geometry = record.geometry, distance = geometry.totalLength * progress;
+      if (progress >= 1) return {point: element.points[element.points.length-1], path: record.fullGeometry};
+      if (progress <= 0) return {point: element.points[0], path: formatPoint(element.points[0])};
+      let low = 1, high = geometry.lengths.length-1;
+      while (low < high) { const mid = Math.floor((low+high)/2); if (geometry.lengths[mid] < distance) low = mid+1; else high = mid; }
+      const index = low, a = element.points[index-1], b = element.points[index];
+      const length = geometry.lengths[index] - geometry.lengths[index-1];
+      const fraction = length ? (distance - geometry.lengths[index-1]) / length : 1;
+      const point = [a[0] + (b[0]-a[0])*fraction, a[1] + (b[1]-a[1])*fraction];
+      return {point, path: geometry.prefixes[index-1] + " " + formatPoint(point)};
+    }
+    function setProgress(record, progress) {
+      if (record.progress === progress) return;
+      record.progress = progress;
+      record.node.setAttribute("data-progress", progress);
+      if (record.geometry) {
+        const partial = drawingPoint(record, progress);
+        record.currentPoint = partial.point;
+        record.node.setAttribute(record.element.type === "polyline" ? "points" : "d", progress >= 1 ? record.fullGeometry : partial.path);
+        const currentAux = progress > 0 && progress < 1 && auxLayers.has(record.element.layer);
+        record.node.setAttribute("stroke-width", currentAux ? Math.max(1.6, record.width) : record.width);
+        record.node.setAttribute("opacity", currentAux ? Math.max(.9, record.opacity) : record.opacity);
+      } else if (record.owner >= 0) {
+        record.node.setAttribute("opacity", record.opacity * progress);
+      }
+    }
+    function locate(timeMs) {
+      if (!actions.length) return {index: -1, progress: 0};
+      if (timeMs >= total) return {index: actions.length-1, progress: 1};
+      let low = 0, high = actions.length-1;
+      while (low < high) { const mid = Math.floor((low+high)/2); if (actions[mid].endMs <= timeMs) low = mid+1; else high = mid; }
+      const action = actions[low];
+      const progress = action.duration_ms > 0 ? clamp((timeMs-action.startMs)/action.duration_ms, 0, 1) : timeMs > action.startMs ? 1 : 0;
+      return {index: low, progress};
+    }
+    function unitsPerPixel() { return state.camera.width / Math.max(1, rect().width); }
+    function updatePen() {
+      const action = actions[state.actionIndex];
+      const record = action && action.kind === "draw" ? recordById.get(action.targets[0]) : null;
+      const visible = Boolean(record && record.visible && state.actionProgress > 0 && state.actionProgress < 1);
+      setAttrs(pen, {display: visible ? "inline" : "none", "data-visible": visible});
+      penHalo.setAttribute("display", visible ? "inline" : "none");
+      if (!visible) return;
+      const point = record.currentPoint, unit = unitsPerPixel();
+      setAttrs(pen, {cx: point[0], cy: point[1], r: 5.2*unit});
+      setAttrs(penHalo, {cx: point[0], cy: point[1], r: 10*unit});
+    }
+    function refreshHighlights(force = false) {
+      const action = actions[state.actionIndex];
+      const auxiliaryAction = action && (action.disclosure === "construction" ||
+        action.targets.some(id => auxLayers.has(recordById.get(id).element.layer)));
+      const available = action && state.timeMs > 0 && state.timeMs < total &&
+        (state.auxiliary || !auxiliaryAction);
+      const key = available ? action.id + ":" + state.auxiliary : "none";
+      if (!force && key === lastHighlightKey) return;
+      lastHighlightKey = key;
+      highlights.replaceChildren();
+      if (!available) return;
+      for (const id of action.sources) {
+        const record = recordById.get(id);
+        if (!record || !record.visible || (!state.auxiliary && auxLayers.has(record.element.layer))) continue;
+        const halo = record.node.cloneNode(true);
+        for (const attr of ["data-element-id", "data-stage", "data-progress", "data-view"]) halo.removeAttribute(attr);
+        setAttrs(halo, {"data-source-id": id, "data-visible": true, "aria-hidden": true, display: "inline", opacity: .38, stroke: "#0071e3", "stroke-width": 4, "vector-effect": "non-scaling-stroke"});
+        if (record.element.type === "point") setAttrs(halo, {r: 7*unitsPerPixel(), fill: "none"});
+        else if (record.element.type === "text") setAttrs(halo, {fill: "#0071e3", stroke: "none", opacity: .7});
+        else halo.setAttribute("fill", "none");
+        highlights.appendChild(halo);
+      }
+    }
+    function chapterIndex(stage) {
+      let found = 0;
+      lesson.steps.forEach((step, index) => { if (step.stage <= stage) found = index; });
+      return found;
+    }
+    function timeLabel(ms) {
+      const seconds = Math.max(0, Math.floor(ms/1000));
+      return String(Math.floor(seconds/60)).padStart(2, "0") + ":" + String(seconds%60).padStart(2, "0");
+    }
+    function updateControls() {
+      const atEnd = total > 0 && state.timeMs >= total;
+      byId("play-pause").textContent = state.playing ? "暂停" : atEnd ? "再画一遍" : state.timeMs > 0 ? "继续作图" : "开始作图";
+      byId("play-pause").setAttribute("aria-pressed", String(state.playing));
+      byId("play-pause").disabled = !actions.length;
+      byId("step-prev").disabled = state.timeMs <= 0;
+      byId("step-next").disabled = !actions.length || state.timeMs >= total;
+      byId("timeline-progress").value = String(state.timeMs);
+      byId("timeline-progress").disabled = !actions.length;
+      const clock = timeLabel(state.timeMs) + " / " + timeLabel(total);
+      if (clock !== lastClock) { byId("progress-clock").textContent = clock; lastClock = clock; }
+      byId("timeline-progress").setAttribute("aria-valuetext", clock);
+    }
+    function render(force = false) {
+      const position = locate(state.timeMs);
+      const changed = position.index !== state.actionIndex;
+      state.actionIndex = position.index;
+      state.actionProgress = position.progress;
+      const action = actions[position.index];
+      const updateRecord = record => {
+        const progress = record.owner < 0 ? 1 : record.owner < position.index ? 1 : record.owner === position.index ? position.progress : 0;
+        const visible = (record.owner < 0 ? (record.element.stage ?? 0) === 0 : progress > 0) && (state.auxiliary || !auxLayers.has(record.element.layer));
+        setVisible(record, visible);
+        if (record.owner >= 0) setProgress(record, progress);
+      };
+      if (force || changed) records.forEach(updateRecord);
+      else if (action) action.targets.forEach(id => updateRecord(recordById.get(id)));
+      state.stage = state.timeMs <= 0 ? 0 : action ? action.stage : 0;
+      state.stepIndex = chapterIndex(state.stage);
+      byId("step-select").value = String(state.stepIndex);
+      const complete = total > 0 && state.timeMs >= total;
+      const descriptionKey = state.timeMs <= 0 ? "ready" : complete ? "complete" : String(position.index);
+      if (descriptionKey !== lastDescriptionKey) {
+        lastDescriptionKey = descriptionKey;
+        if (state.timeMs <= 0) {
+          byId("step-kicker").textContent = actions.length ? "准备开始 · 共 " + actions.length + " 个动作" : "已知条件";
+          byId("step-title").textContent = "从已知视图开始";
+          byId("step-description").textContent = lesson.steps[0].description || "点击“开始作图”，沿投影关系逐笔完成待补视图。";
+        } else if (action) {
+          byId("step-kicker").textContent = complete ? "作图完成 · " + actions.length + " 个动作" : "动作 " + (position.index+1) + " / " + actions.length + " · " + lesson.steps[state.stepIndex].title;
+          byId("step-title").textContent = action.title;
+          byId("step-description").textContent = action.description;
+        }
+      }
+      updatePen();
+      refreshHighlights(force || changed);
+      updateControls();
+    }
+    function pause() {
+      state.playing = false;
+      if (state.frameId !== null) cancelAnimationFrame(state.frameId);
+      state.frameId = null;
+      state.lastFrameTime = null;
+      state.stopAt = null;
+      updateControls();
+    }
+    function seek(ms) {
+      if (!Number.isFinite(ms)) throw new RangeError("Seek time must be finite");
+      pause();
+      state.timeMs = clamp(ms, 0, total);
+      render(true);
+    }
+    function advance(timestamp) {
+      if (!state.playing) return;
+      const delta = Math.max(0, timestamp-state.lastFrameTime);
+      state.lastFrameTime = timestamp;
+      const stop = state.stopAt === null ? total : Math.min(total, state.stopAt);
+      state.timeMs = Math.min(stop, state.timeMs + delta*state.speed);
+      render();
+      if (state.timeMs >= stop) pause();
+    }
+    function tick(timestamp) {
+      state.frameId = null;
+      advance(timestamp);
+      if (state.playing) state.frameId = requestAnimationFrame(tick);
+    }
+    function startPlayback(stopAt = null) {
+      if (!actions.length || (document.hidden === true)) return;
+      if (state.playing) pause();
+      if (state.timeMs >= total) { state.timeMs = 0; render(true); }
+      state.stopAt = stopAt;
+      state.playing = true;
+      state.lastFrameTime = performance.now();
+      state.frameId = requestAnimationFrame(tick);
+      updateControls();
+    }
+    function play() { startPlayback(); }
+    function nextStroke() {
+      pause();
+      if (!actions.length || state.timeMs >= total) return;
+      let index = locate(state.timeMs).index;
+      let action = actions[index];
+      if (state.timeMs >= action.drawEndMs && (action.duration_ms > 0 || state.timeMs > action.startMs)) {
+        index++;
+        if (index >= actions.length) { seek(total); return; }
+        action = actions[index];
+        state.timeMs = action.startMs;
+        render(true);
+      }
+      const stop = action.duration_ms > 0 ? action.drawEndMs : Math.min(action.endMs, action.startMs+.001);
+      startPlayback(stop);
+    }
+    function previousStroke() {
+      pause();
+      if (!actions.length || state.timeMs <= 0) return;
+      let index = locate(state.timeMs).index;
+      if (state.timeMs <= actions[index].startMs + .000001 && index > 0) index--;
+      seek(actions[index].startMs);
+    }
+    function setSpeed(value) {
+      const speed = Number(value);
+      if (![.5, 1, 1.5, 2, 4].includes(speed)) throw new RangeError("Unsupported playback speed");
+      if (state.playing) advance(performance.now());
+      state.speed = speed;
+      byId("speed-select").value = String(speed);
+    }
+    function setAuxiliary(value) {
+      state.auxiliary = Boolean(value);
+      byId("aux-toggle").checked = state.auxiliary;
+      render(true);
+    }
+    function setStage(stage) {
+      if (!Number.isInteger(stage) || stage < 0) throw new RangeError("Invalid stage");
+      const action = actions.find(item => item.stage >= stage);
+      seek(stage === 0 ? 0 : action ? action.startMs : total);
+    }
+    function setStep(index) {
+      if (!Number.isInteger(index) || index < 0 || index >= lesson.steps.length) throw new RangeError("Unknown chapter");
+      setStage(lesson.steps[index].stage);
+      state.stepIndex = index;
+      byId("step-select").value = String(index);
+    }
+
+    function applyCamera() {
+      const c = state.camera;
+      svg.setAttribute("viewBox", c.x + " " + c.y + " " + c.width + " " + c.height);
+      updatePen();
+      refreshHighlights(true);
+      if (cadViewer) cadViewer.updateLayout(c);
+    }
+    function fitView() {
+      const box = rect(), ratio = Math.max(1, box.width)/Math.max(1, box.height);
+      let width = lesson.scene.width, height = lesson.scene.height;
+      if (width/height < ratio) width = height*ratio; else height = width/ratio;
+      state.camera = {x: (lesson.scene.width-width)/2, y: (lesson.scene.height-height)/2, width, height};
+      state.view = "all";
+      state.userCamera = false;
+      applyCamera();
+      beginGesture();
+    }
+    function constrainCamera() {
+      const c = state.camera;
+      c.x = clamp(c.x, -c.width*.95, lesson.scene.width-c.width*.05);
+      c.y = clamp(c.y, -c.height*.95, lesson.scene.height-c.height*.05);
+    }
+    function boundedWidth(width) { return clamp(width, lesson.scene.width/60, lesson.scene.width*8); }
+    function zoomBy(factor, clientX, clientY) {
+      if (!Number.isFinite(factor) || factor <= 0) throw new RangeError("Invalid zoom");
+      pause();
+      const box = rect(), c = state.camera;
+      const fx = clientX === undefined ? .5 : (clientX-box.left)/box.width;
+      const fy = clientY === undefined ? .5 : (clientY-box.top)/box.height;
+      const width = boundedWidth(c.width/factor), height = width*c.height/c.width;
+      state.camera = {x: c.x+fx*(c.width-width), y: c.y+fy*(c.height-height), width, height};
+      state.userCamera = true;
+      constrainCamera(); applyCamera();
+    }
+    function reset() { pause(); state.speed = 1; byId("speed-select").value = "1"; setAuxiliary(true); seek(0); fitView(); }
+
+    lesson.steps.forEach((step, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = (index+1) + ". " + step.title;
+      byId("step-select").appendChild(option);
+    });
+    byId("timeline-progress").max = String(total);
+    byId("speed-select").value = "1";
+    byId("play-pause").addEventListener("click", () => state.playing ? pause() : play());
+    byId("step-prev").addEventListener("click", previousStroke);
+    byId("step-next").addEventListener("click", nextStroke);
+    byId("from-start").addEventListener("click", () => seek(0));
+    byId("show-complete").addEventListener("click", () => seek(total));
+    byId("step-select").addEventListener("change", event => setStep(Number(event.target.value)));
+    byId("speed-select").addEventListener("change", event => setSpeed(event.target.value));
+    byId("timeline-progress").addEventListener("input", event => seek(Number(event.target.value)));
+    byId("timeline-progress").addEventListener("change", event => seek(Number(event.target.value)));
+    byId("aux-toggle").addEventListener("change", event => setAuxiliary(event.target.checked));
+    byId("aux-toggle").disabled = !records.some(record => auxLayers.has(record.element.layer));
+    byId("zoom-in").addEventListener("click", () => zoomBy(1.35));
+    byId("zoom-out").addEventListener("click", () => zoomBy(1/1.35));
+    byId("fit-view").addEventListener("click", () => { pause(); fitView(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden || document.visibilityState === "hidden") pause(); });
+    window.addEventListener("pagehide", pause);
+
+    function beginGesture() {
+      const list = Array.from(pointers.values());
+      if (!list.length) { gesture = null; return; }
+      gesture = {camera: Object.assign({}, state.camera), box: rect(), first: Object.assign({}, list[0])};
+      if (list[1]) {
+        gesture.mid = {x: (list[0].x+list[1].x)/2, y: (list[0].y+list[1].y)/2};
+        gesture.distance = Math.max(1, Math.hypot(list[0].x-list[1].x, list[0].y-list[1].y));
+      }
+    }
+    svg.addEventListener("pointerdown", event => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      pause(); event.preventDefault();
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      try { svg.setPointerCapture(event.pointerId); } catch (_) {}
+      svg.classList.add("is-dragging"); beginGesture();
+    });
+    svg.addEventListener("pointermove", event => {
+      if (!pointers.has(event.pointerId)) return;
+      event.preventDefault();
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      if (!gesture) return;
+      const list = Array.from(pointers.values()), c = gesture.camera, box = gesture.box;
+      if (list.length >= 2 && gesture.mid) {
+        const a = list[0], b = list[1], distance = Math.max(1, Math.hypot(a.x-b.x, a.y-b.y));
+        const width = boundedWidth(c.width*gesture.distance/distance), height = width*c.height/c.width;
+        const mid = {x: (a.x+b.x)/2, y: (a.y+b.y)/2};
+        const worldX = c.x+(gesture.mid.x-box.left)/box.width*c.width, worldY = c.y+(gesture.mid.y-box.top)/box.height*c.height;
+        state.camera = {x: worldX-(mid.x-box.left)/box.width*width, y: worldY-(mid.y-box.top)/box.height*height, width, height};
+      } else {
+        state.camera = Object.assign({}, c, {x: c.x-(list[0].x-gesture.first.x)/box.width*c.width, y: c.y-(list[0].y-gesture.first.y)/box.height*c.height});
+      }
+      state.userCamera = true; constrainCamera(); applyCamera();
+    });
+    function finishPointer(event) {
+      if (!pointers.delete(event.pointerId)) return;
+      if (!pointers.size) svg.classList.remove("is-dragging");
+      beginGesture();
+    }
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) svg.addEventListener(name, finishPointer);
+    svg.addEventListener("wheel", event => {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect().height : 1;
+      zoomBy(Math.exp(clamp(-event.deltaY*unit*.0015, -.7, .7)), event.clientX, event.clientY);
+    }, {passive: false});
+    svg.addEventListener("keydown", event => {
+      if (event.key === " " || event.key === "Spacebar") { event.preventDefault(); state.playing ? pause() : play(); return; }
+      const c = state.camera, pan = .12;
+      if (["+", "="].includes(event.key)) zoomBy(1.35);
+      else if (["-", "_"].includes(event.key)) zoomBy(1/1.35);
+      else if (event.key === "Home" || event.key === "0") { pause(); fitView(); }
+      else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        pause();
+        c.x += event.key === "ArrowLeft" ? -c.width*pan : event.key === "ArrowRight" ? c.width*pan : 0;
+        c.y += event.key === "ArrowUp" ? -c.height*pan : event.key === "ArrowDown" ? c.height*pan : 0;
+        state.userCamera = true; constrainCamera(); applyCamera();
+      } else return;
+      event.preventDefault();
+    });
+    function resize() {
+      const box = rect();
+      if (lastSize && lastSize.width === box.width && lastSize.height === box.height) return;
+      lastSize = {width: box.width, height: box.height};
+      if (!state.userCamera) fitView();
+      else {
+        const c = state.camera, centerY = c.y+c.height/2;
+        c.height = c.width*Math.max(1, box.height)/Math.max(1, box.width);
+        c.y = centerY-c.height/2;
+        applyCamera(); beginGesture();
+      }
+    }
+    if (typeof ResizeObserver === "function") new ResizeObserver(resize).observe(byId("drawing-viewport"));
+    else window.addEventListener("resize", resize);
+
+    if (lesson.model3d) {
+      byId("cad-tools").hidden = false;
+      const attachment=lesson.model3d.step_attachment;
+      if (attachment) {
+        byId("cad-download").hidden=false;
+        byId("cad-download").addEventListener("click",()=>{
+          const binary=atob(attachment.base64),bytes=new Uint8Array(binary.length);
+          for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+          const url=URL.createObjectURL(new Blob([bytes],{type:"application/step"}));
+          const link=document.createElement("a");link.href=url;link.download=attachment.filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        });
+      }
+      try {
+        cadViewer=createCadViewer(lesson.model3d,{host:byId("cad-host"),canvas:byId("cad-canvas"),tools:byId("cad-tools"),expandedBox:byId("cad-expanded-box"),viewport:byId("drawing-viewport"),svg,isoBounds:lesson.views.iso.bounds,pauseLesson:pause});
+        window.mechanicalCadViewer=cadViewer;
+      } catch (error) {
+        byId("cad-host").hidden=true;
+        byId("drawing-viewport").classList.remove("has-cad-viewer");
+        for (const id of ["cad-preset","cad-projection","cad-display","cad-rotate","cad-pan","cad-fit","cad-reset","cad-expand","cad-minus","cad-plus"]) byId(id).disabled=true;
+        byId("cad-status").textContent="三维渲染未能启动；仍可查看线框参考、逐笔作图及下载 STEP。";
+        console.error(error);
+      }
+    }
+    window.mechanicalLesson = Object.freeze({
+      seek, play, pause, nextStroke, previousStroke, setSpeed,
+      setStep, setStage, setAuxiliary, fitView, zoomBy, reset,
+      getState: () => ({
+        timeMs: state.timeMs, durationMs: total, actionIndex: state.actionIndex,
+        actionProgress: state.actionProgress, actionId: actions[state.actionIndex]?.id ?? null,
+        playing: state.playing, speed: state.speed, stage: state.stage,
+        stepIndex: state.stepIndex, stepId: lesson.steps[state.stepIndex].id,
+        auxiliary: state.auxiliary, view: "all", camera: Object.assign({}, state.camera),
+        visibleElementIds: records.filter(record => record.visible).map(record => record.element.id)
+      })
+    });
+    render(true);
+    fitView();
+    resize();
+  })();
+  </script>
+</body>
+</html>
