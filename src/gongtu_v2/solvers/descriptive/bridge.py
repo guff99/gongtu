@@ -1,0 +1,295 @@
+"""Translate the internal geometry kernel to the v2 first-angle contract."""
+
+from collections.abc import Mapping
+from typing import Any, Literal
+
+from gongtu_v2.contracts import (
+    Curve2D,
+    Line2D,
+    Point2D,
+    RenderFrame,
+    SolveCandidate,
+    SolveResult,
+    SolveStatus,
+    ViewProjection2D,
+)
+from gongtu_v2.utils.coords import (
+    legacy_to_world_point,
+    legacy_view_to_world_view,
+    world_to_legacy_point,
+    world_view_to_legacy_view,
+)
+
+from . import point_line_plane
+from .construction_planner import METHOD_OPERATIONS, plan_construction
+from .legacy_contracts import VIEW_AXES
+from .polyhedra import solve_polyhedron
+from .surfaces import cone_surface_projection
+
+_CONE = "cone_surface_projection"
+_POLYHEDRON = "polyhedron_projection"
+_ROUTE = "descriptive_geometry"
+
+
+def _legacy_payload(operation, payload, *, world):
+    data = dict(payload)
+    if operation == _CONE:
+        # The kernel uses a flat cone spec with the apex stored as its origin.
+        cone = data.get("cone", {})
+        for key in ("length", "radius"):
+            if key not in data and key in cone:
+                data[key] = cone[key]
+        if "origin" not in data:
+            data["origin"] = cone.get("apex", data.get("apex", (0, 0, 0)))
+        if world:
+            data["origin"] = world_to_legacy_point(data["origin"])
+            data["points"] = [
+                {**item, "position": world_view_to_legacy_view(item["position"], item["view"])}
+                for item in data.get("points", [])
+            ]
+            data["polylines"] = [
+                {**item, "points": [world_view_to_legacy_view(uv, item["view"]) for uv in item["points"]]}
+                for item in data.get("polylines", [])
+            ]
+        return data
+
+    if world:
+        for key in ("points", "anchors", "observed_points", "vertices"):
+            if key in data:
+                data[key] = {name: world_to_legacy_point(p) for name, p in data[key].items()}
+        for key in ("ray_origin", "ray_direction"):
+            if key in data:
+                data[key] = world_to_legacy_point(data[key])
+        for key in ("axis", "bounded_polygon"):
+            if key in data:
+                data[key] = [world_to_legacy_point(p) for p in data[key]]
+        if "polygons" in data:
+            data["polygons"] = [[world_to_legacy_point(p) for p in polygon] for polygon in data["polygons"]]
+        for key in ("planes", "clip_planes"):
+            if key in data:
+                data[key] = [{**plane, "normal": world_to_legacy_point(plane["normal"])} for plane in data[key]]
+        for key in ("c_y", "d_y"):
+            if key in data:
+                data[key] = world_to_legacy_point((0, data[key], 0))[1]
+        if "projections" in data:
+            data["projections"] = {
+                name: {view: world_view_to_legacy_view(uv, view) for view, uv in observations.items()}
+                for name, observations in data["projections"].items()
+            }
+    return data
+
+
+def _legacy_render_frames(frames):
+    result = {view: frame.to_grading_dict() for view, frame in frames.items()}
+    if "top" in result:
+        top = result["top"]
+        # Compose the world-to-pixel affine matrix with the legacy-to-world reflection.
+        top["matrix"][1] *= -1
+        top["matrix"][4] *= -1
+        top["scale_y"] *= -1
+    return result
+
+
+def _world_entity(entity):
+    if entity["view"] != "top":
+        return entity
+    kind, coords = entity["kind"], entity["coordinates"]
+    if kind == "point":
+        coords = list(legacy_view_to_world_view(coords, "top"))
+    elif kind == "arc":
+        coords = {
+            **coords,
+            "center": list(legacy_view_to_world_view(coords["center"], "top")),
+            "start_angle": -coords["start_angle"],
+            "end_angle": -coords["end_angle"],
+        }
+    else:
+        coords = [list(legacy_view_to_world_view(uv, "top")) for uv in coords]
+    return {**entity, "coordinates": coords}
+
+
+def _world_record(record):
+    """Translate spatial coordinates in kernel steps, traces, and diagnostics."""
+    data = dict(record)
+    for key in ("origin", "direction", "normal", "center", "ray_origin", "ray_direction", "I", "intersection"):
+        if key in data:
+            data[key] = list(legacy_to_world_point(data[key]))
+    for key in ("points", "centers", "D", "K", "plane_normals"):
+        if key in data:
+            view = data.get("view")
+            data[key] = [
+                list(legacy_view_to_world_view(p, view) if view in VIEW_AXES else legacy_to_world_point(p))
+                for p in data[key]
+            ]
+    for key in ("outputs", "raw_points"):
+        if key in data:
+            data[key] = {name: list(legacy_to_world_point(p)) for name, p in data[key].items()}
+    if "basis_columns" in data:
+        x, y, z = data["basis_columns"]
+        data["basis_columns"] = [x, [-value for value in y], z]
+    if isinstance(data.get("equation"), dict):
+        data["equation"] = _world_record(data["equation"])
+    if "planes" in data:
+        data["planes"] = [_world_record(plane) for plane in data["planes"]]
+    if "C_y_adjustment" in data:
+        data["C_y_adjustment"] = -data["C_y_adjustment"]
+    if "entities" in data:
+        data["entities"] = [_world_entity(entity) for entity in data["entities"]]
+    if "frame_3d" in data:
+        data["frame_3d"] = {key: list(legacy_to_world_point(p)) for key, p in data["frame_3d"].items()}
+    if (geometry := data.get("true_length_geometry")) and geometry["missing_axis"] == "y":
+        data["true_length_geometry"] = {**geometry, "missing_difference": -geometry["missing_difference"]}
+    if "view_depth_convention" in data:
+        data["view_depth_convention"] = {view: [axis, -sign if view == "front" else sign]
+                                         for view, (axis, sign) in data["view_depth_convention"].items()}
+    if "intervals" in data:
+        data["intervals"] = [list(interval) for interval in data["intervals"]]
+    return data
+
+
+def _world_projection(view, projection):
+    points = [
+        Point2D(x=u, y=v, label=name, visibility=projection.get("point_visibility", {}).get(name, "visible"))
+        for name, xy in projection.get("points", {}).items()
+        for u, v in (legacy_view_to_world_view(xy, view),)
+    ]
+    lines = [
+        Line2D.model_validate({
+            **line,
+            "start": legacy_view_to_world_view(line["start"], view),
+            "end": legacy_view_to_world_view(line["end"], view),
+            "role": "context" if line.get("role") == "context_visibility" else line.get("role", "answer"),
+            "source_id": line.get("source_id", line.get("object_id")),
+        })
+        for line in (*projection.get("lines", ()), *projection.get("context_lines", ()))
+    ]
+    curves = []
+    for curve in projection.get("curves", ()):
+        data = {**curve, "vertices": [legacy_view_to_world_view(uv, view) for uv in curve["vertices"]]}
+        for key in ("center", "basis_u", "basis_v"):
+            if data.get(key) is not None:
+                data[key] = legacy_view_to_world_view(data[key], view)
+        curves.append(Curve2D.model_validate(data))
+    return ViewProjection2D(points=points, lines=lines, curves=curves)
+
+
+def _cone_objects(projections, candidate):
+    polylines = [curve["object_id"] for curve in candidate.get("curves_3d", ())]
+    objects = {name: {} for name in (*candidate["points"], *polylines)}
+    for view, projection in projections.items():
+        for point in projection.points:
+            objects[point.label][view] = ViewProjection2D(points=[point])
+        for name in polylines:
+            curves = []
+            for line in projection.lines:
+                if line.source_id != name:
+                    continue
+                visibility = "hidden" if line.kind == "dashed" else "visible"
+                if curves and curves[-1].visibility == visibility and curves[-1].vertices[-1] == line.start:
+                    curves[-1].vertices.append(line.end)
+                else:
+                    curves.append(Curve2D(type="polyline", vertices=[line.start, line.end],
+                                          visibility=visibility, source_id=name))
+            objects[name][view] = ViewProjection2D(curves=curves)
+    return objects
+
+
+def _geometry_validation(outcome):
+    data = _world_record(outcome["validation"])
+    for key in ("symbolic", "spatial_line"):
+        if key in outcome:
+            data[key] = _world_record(outcome[key])
+    if "projections" in outcome:
+        data["projections"] = {
+            view: {key: list(legacy_view_to_world_view(uv, view)) for key, uv in geometry.items()}
+            for view, geometry in outcome["projections"].items()
+        }
+    for key in ("calibration", "evidence"):
+        if outcome.get(key):
+            data[key] = outcome[key]
+    return data
+
+
+def _solve(operation, payload):
+    if operation == _CONE:
+        return cone_surface_projection(payload)
+    if operation == _POLYHEDRON:
+        return solve_polyhedron(payload)
+    return point_line_plane.solve(operation, payload)
+
+
+def solve_descriptive(
+    operation: str,
+    payload: dict[str, Any],
+    *,
+    input_frame: Literal["world", "legacy"] = "world",
+    render_frames: Mapping[str, RenderFrame] | None = None,
+    provenance: dict[str, Any] | None = None,
+) -> SolveResult:
+    """Run a descriptive construction and return first-angle geometry.
+
+    Payload shapes follow the operation's kernel. Named spatial points and plane
+    equations use the selected input frame, as do projected observations. A cone
+    accepts flat ``origin``, ``length``, ``radius`` or nested ``cone`` with ``apex``.
+    Cone ``front_branch`` is observer-relative (+1 visible, -1 hidden). Render
+    frames always map v2 view coordinates to pixels.
+    Original-problem provenance enables audited classroom plans for method operations.
+    """
+    if input_frame not in ("world", "legacy"):
+        return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason="Expected world or legacy input frame")
+    if not isinstance(payload, dict):
+        return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason="Payload must be an object")
+    try:
+        data = _legacy_payload(operation, payload, world=input_frame == "world")
+        outcome = _solve(operation, data)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason=str(exc))
+
+    frames = dict(render_frames or {})
+    plans = ()
+    if provenance is not None and operation in METHOD_OPERATIONS:
+        plans = plan_construction(operation, data, outcome, _legacy_render_frames(frames), provenance)
+    plans_by_method = {plan["method"]: plan for plan in plans}
+    methods = outcome.get("methods")
+    validation = _geometry_validation(outcome)
+    method_records, candidates = {}, []
+    for method, geometry in (methods or {None: outcome}).items():
+        record = _geometry_validation(geometry) if methods else validation
+        plan = plans_by_method.get(method if methods else data.get("method", "default"))
+        steps = [_world_record(step) for step in ((plan and plan["steps"]) or geometry["steps"])]
+        traces = [_world_record(trace) for trace in geometry["traces"]]
+        if plan:
+            record["construction_plan"] = {
+                key: value for key, value in plan.items() if key not in {"steps", "render_frames", "symbolic"}
+            }
+        if not geometry["candidates"]:
+            if steps:
+                record["steps"] = steps
+            if traces:
+                record["traces"] = traces
+        candidate_ids = []
+        for raw in geometry["candidates"]:
+            projections = {view: _world_projection(view, projection) for view, projection in raw["projections"].items()}
+            candidate_id = f"cand-{len(candidates) + 1}"
+            candidate_ids.append(candidate_id)
+            candidates.append(SolveCandidate(
+                id=candidate_id,
+                method=method,
+                projections=projections,
+                object_projections=_cone_objects(projections, raw) if operation == _CONE else {},
+                render_frames=frames,
+                text_answers={slot: [answer] for slot, answer in raw.get("text", {}).items()},
+                steps=steps,
+                traces=traces,
+                source_mode=payload.get("source_mode", "proportional"),
+                assumptions=geometry.get("modeling_assumptions", []),
+                metrics=_world_record(geometry["validation"]),
+            ))
+        if methods:
+            method_records[method] = {
+                **record, "status": geometry["status"], "reason": geometry["reason"], "candidate_ids": candidate_ids,
+            }
+    if methods:
+        validation["methods"] = method_records
+    return SolveResult(status=SolveStatus(outcome["status"]), route=_ROUTE, reason=outcome["reason"],
+                       candidates=candidates, validation=validation)
