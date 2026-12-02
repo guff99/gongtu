@@ -5,8 +5,17 @@ from collections.abc import Sequence
 from importlib import import_module
 from importlib.resources import files
 import json
+from pathlib import Path
 import sys
 from typing import TypedDict
+
+from gongtu_v2.contracts import SolveStatus
+
+
+_SUCCESS_STATUSES = {
+    SolveStatus.SOLVED, SolveStatus.CANDIDATE_CONSISTENT, SolveStatus.AMBIGUOUS,
+    SolveStatus.PARTIAL, SolveStatus.BLOCKED_SCALE, SolveStatus.ROUTE_DEFERRED,
+}
 
 
 class _Check(TypedDict):
@@ -47,7 +56,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     check_env = commands.add_parser("check-env", help="Check the local runtime and viewer assets")
     check_env.add_argument("--json", action="store_true", help="Emit JSON diagnostics")
+    solve = commands.add_parser("solve", help="Solve a drawing image")
+    solve.add_argument("image", type=Path)
+    evaluate = commands.add_parser("eval", help="Solve and score a read-only benchmark")
+    evaluate.add_argument("--benchmark-root", required=True, type=Path)
+    evaluate.add_argument("--tasks", help="Comma-separated task IDs")
+    for command in (solve, evaluate):
+        command.add_argument("--out", required=True, type=Path, help="Output directory")
+        command.add_argument("--env", type=Path, help="Configuration file (default .env)")
+        command.add_argument("--no-html", action="store_true", help="Skip lesson HTML export")
+        command.add_argument("--json", action="store_true", help="Emit the full result as JSON")
     args = parser.parse_args(argv)
+
+    if args.command != "check-env":
+        return _run_command(args)
 
     checks = _check_environment()
     ok = all(check["ok"] for check in checks.values())
@@ -58,6 +80,49 @@ def main(argv: Sequence[str] | None = None) -> int:
             status = "PASS" if check["ok"] else "FAIL"
             print(f"{status} {name}  {check['detail']}")
     return 0 if ok else 1
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    from gongtu_v2.config import load_config
+    from gongtu_v2.orchestrator import run_benchmark_eval, solve_image
+
+    try:
+        config = load_config(args.env)
+        if args.command == "solve":
+            result, _ = solve_image(args.image, args.out, config=config, export_html=not args.no_html)
+            if args.json:
+                print(result.model_dump_json(indent=2))
+            else:
+                print(f"{result.status} ({result.route})")
+                if result.reason:
+                    print(result.reason)
+                artifacts = result.artifacts
+                for path in (artifacts.solution_json_path, artifacts.step_path,
+                             artifacts.step_validation_path, *artifacts.lesson_html_paths):
+                    if path:
+                        print(path)
+            return 0 if result.status in _SUCCESS_STATUSES else 1
+
+        tasks = None if args.tasks is None else [part.strip() for part in args.tasks.split(",")]
+        if tasks is not None and not all(tasks):
+            raise ValueError("--tasks requires a comma-separated list of task IDs")
+        report = run_benchmark_eval(args.benchmark_root, args.out, config=config, task_ids=tasks,
+                                    export_html=not args.no_html)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            for name in ("scored_47", "prerequisite_1"):
+                summary = report[name]
+                print(f"{name}: {summary['required_subtasks']} items {summary['statuses']}")
+            for percentile in (50, 90):
+                seconds = report[f"latency_p{percentile}_s"]
+                latency = f"{seconds:.3f} s" if seconds is not None else "n/a"
+                print(f"Latency P{percentile}: {latency}")
+            print(args.out / "eval_report.json")
+        return 0
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"gongtu {args.command}: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
