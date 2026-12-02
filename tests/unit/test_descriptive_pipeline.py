@@ -1,0 +1,271 @@
+from io import BytesIO
+from unittest.mock import create_autospec
+
+import numpy as np
+from PIL import Image
+import pytest
+
+from gongtu_v2.contracts import (
+    BBox, LayoutEvidence, MiterLine45, ProblemViewLayout, RouteDecision, SolveResult,
+    SolveStatus, SubtaskSpec, ViewRegion,
+)
+from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
+from gongtu_v2.solvers.descriptive.pipeline import build_descriptive_frames, solve_descriptive_problem
+from gongtu_v2.utils.coords import pixel_to_view, project_world_point, recover_world_point
+from gongtu_v2.vision.view_regions import LoadedViewLayout
+
+
+class Drawing:
+    def __init__(self):
+        miter = MiterLine45(x_oz=210, y_ox=180, slope=1.25, p1=(210, 180), p2=(250, 230))
+        layout = ProblemViewLayout(image="synthetic.png", width=420, height=390,
+                                   layout_evidence=LayoutEvidence(miter_lines_45=[miter]))
+        self.mask = np.zeros((layout.height, layout.width), dtype=np.uint8)
+        self.layout = layout
+        self.anchors = []
+
+    def point(self, label, xyz, *, views=("front", "top"), object_id=None, hidden=False, x_offsets=None):
+        for view in views:
+            u, v = project_world_point(xyz, view)
+            x = 210 + (u / 1.25 if view == "left" else u)
+            y = 180 - v
+            x += (x_offsets or {}).get(view, 0)
+            assert (2 * x).is_integer() and y.is_integer()
+            # Two columns generate an exact half-pixel centroid without mocking OpenCV.
+            x_start, x_stop = (int(x) - 1, int(x) + 2) if x.is_integer() else (int(x), int(x) + 2)
+            self.mask[int(y) - 1:int(y) + 2, x_start:x_stop] = 255
+            self.anchors.append({
+                "id": f"{object_id or label}:{label}:{view}", "label": label, "view": view,
+                "kind": "isolated_point", "approx_px": [x + 3.25, y - 2.75],
+                "object_id": object_id, "hidden_bracket": hidden,
+            })
+
+    def solve(self, operation, constraints, *, decision=None, **extraction_fields):
+        return self.call({"operation": operation, "anchors": self.anchors,
+                          "constraints": constraints, **extraction_fields}, decision=decision)
+
+    def call(self, extracted, *, decision=None, success=True, missing_response=False):
+        gray = 255 - self.mask
+        image = BytesIO()
+        Image.fromarray(gray).save(image, "PNG")
+        loaded = LoadedViewLayout(self.layout, gray, self.mask, self.mask, {})
+        decision = decision or RouteDecision(route="descriptive_geometry", confidence=1)
+        record = LLMCallRecord(stage="descriptive_anchors", tier="fast", model="mock", elapsed_s=0,
+                               prompt_tokens=31, success=success, error="" if success else "Malformed JSON")
+        client = create_autospec(LLMClient, instance=True)
+        client.call_vision_json.return_value = (None if missing_response else
+                                               LLMResponse(text="", parsed_json=extracted, record=record))
+        result, calls = solve_descriptive_problem(image.getvalue(), loaded, decision, client)
+        client.call_vision_json.assert_called_once()
+        request = client.call_vision_json.call_args.kwargs
+        assert request["stage"] == "descriptive_anchors" and request["tier"] == "fast"
+        assert "constraints is an object" in request["system_prompt"]
+        assert "original, unpadded image" in request["user_text"]
+        original, grid = request["images"]
+        assert original[1] == image.getvalue()
+        with Image.open(BytesIO(grid[1])) as gridded:
+            assert gridded.width > self.layout.width and gridded.height > self.layout.height
+        assert calls == ([] if missing_response else [record])
+        assert result.validation["llm_calls"] == [call.model_dump() for call in calls]
+        assert result.route_decision == decision
+        return result
+
+
+def uv(candidate, view, label):
+    point = next(p for p in candidate.projections[view].points if p.label == label)
+    return point.x, point.y
+
+
+def xyz(candidate, label):
+    return recover_world_point({view: uv(candidate, view, label) for view in candidate.projections})
+
+
+def test_transversal_snaps_and_aligns_subpixel_observations():
+    drawing = Drawing()
+    drawing.point("A", (-139.5, -70, 60))
+    drawing.point("B", (-99.5, -50, 60))
+    drawing.point("C", (-119.5, -80, 80), views=("front", "top", "left"), x_offsets={"front": -1, "top": 1})
+
+    result = drawing.solve("line_through_point_transversal", {"bounded_ab": True},
+                           assumptions=["Synthetic nominal scale"])
+    assert result.status == SolveStatus.SOLVED, result.reason
+    assert isinstance(result, SolveResult)
+    candidate, = result.candidates
+    assert candidate.source_mode == "proportional"
+    assert candidate.assumptions == ["Synthetic nominal scale"]
+    assert xyz(candidate, "D") == pytest.approx((-119.5, -60, 60))
+    assert xyz(candidate, "E") == pytest.approx((-119.5, 0, 0))
+    assert candidate.render_frames["top"].apply(*uv(candidate, "top", "E")) == pytest.approx((90.5, 180))
+    alignment = result.validation["alignment"]
+    c_front = next(a for a in alignment["adjusted_anchors"] if a["id"] == "C:C:front")
+    assert c_front["snapped_px"] == (90.5, 100)
+    assert c_front["raw_px"] != c_front["snapped_px"]
+    assert alignment["residuals_by_label"]["C"] == 2
+    assert result.validation["snap_summary"]["snapped"] == 7
+
+
+def test_tetrahedron_projects_missing_left_view_and_answers_five_blanks():
+    drawing = Drawing()
+    for label, point in {"A": (-149.5, -30, 35), "B": (-99.5, -35, 35), "C": (-129.5, -74, 35),
+                         "S": (-139.5, -60, 95), "K": (-139.5, -52, 35)}.items():
+        drawing.point(label, point)
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, target_views=["left"])
+    result = drawing.solve("polyhedron_projection", {
+        "faces": [list(face) for face in ("ABC", "ABS", "BCS", "CAS")],
+        "classify_planes": [{"id": "base", "vertices": list("ABC")},
+                            {"id": "slant", "vertices": list("ABS")}],
+        "classify_lines": [{"id": name, "vertices": list(edge)}
+                           for name, edge in [("base_edge", "AB"), ("slant_edge", "AS"), ("other_slant", "BS")]],
+    }, decision=decision)
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert list(candidate.projections) == ["left"]
+    assert uv(candidate, "left", "S") == (60, 95)
+    assert uv(candidate, "left", "K") == (52, 35)
+    assert candidate.render_frames["left"].apply(*uv(candidate, "left", "S")) == (258, 85)
+    assert {line.kind for line in candidate.projections["left"].lines} == {"solid", "dashed"}
+    assert candidate.text_answers == {
+        "base": ["水平面"], "slant": ["一般位置平面"], "base_edge": ["水平线"],
+        "slant_edge": ["一般位置直线"], "other_slant": ["一般位置直线"],
+    }
+
+
+def test_distance_without_scale_keeps_symbolic_methods():
+    drawing = Drawing()
+    for label, point in {"A": (-140, -80, 20), "B": (-110, -70, 70), "C": (-90, -30, 40)}.items():
+        drawing.point(label, point)
+    drawing.point("K", (-120, -40, 30), views=("front",))
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, subtask_specs=[
+        SubtaskSpec(kind="steps", method="comprehensive"), SubtaskSpec(kind="steps", method="change_of_planes"),
+    ])
+    result = drawing.solve("point_plane_distance", {"distance_mm": 15, "ray_origin_label": "K"}, decision=decision)
+    assert result.status == SolveStatus.BLOCKED_SCALE, result.reason
+    assert result.candidates == []
+    assert set(result.validation["methods"]) == {"comprehensive", "change_of_planes"}
+    for method in result.validation["methods"].values():
+        assert method["symbolic"]["distance_mm"] == 15
+        assert method["symbolic"]["ray_origin"] == [-120, 0, 30]
+        assert method["physical_scale_verified"] is False
+        assert method["steps"] and method["traces"]
+
+
+def test_cone_preserves_object_identity_and_hidden_branch_evidence():
+    drawing = Drawing()
+    drawing.point("S", (-155.5, -55, 55))
+    drawing.point("O", (-55.5, -55, 55))
+    drawing.point("b", (-95.5, -25, 55), views=("front",), object_id="point-b", hidden=True)
+    drawing.point("p", (-95.5, -55, 45), views=("front",), object_id="seam", hidden=True)
+    drawing.point("q", (-95.5, -55, 65), views=("front",), object_id="seam", hidden=True)
+    result = drawing.solve("cone_surface_projection", {
+        "cone": {"apex": "S", "base_center": "O", "radius": 50},
+        "polylines": [{"object_id": "seam", "points": ["p", "q"]}],
+    })
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert set(candidate.object_projections) == {"point-b", "seam"}
+    assert xyz(candidate, "point-b") == pytest.approx((-95.5, -25, 55))
+    assert candidate.object_projections["point-b"]["front"].points[0].visibility == "hidden"
+    curves = candidate.object_projections["seam"]["front"].curves
+    assert all(c.source_id == "seam" and c.visibility == "hidden" for c in curves)
+    assert curves[0].vertices[0] == (-95.5, 45)
+    assert curves[-1].vertices[-1] == (-95.5, 65)
+
+
+def test_plane_intersection_resolves_named_polygon_boundaries():
+    drawing = Drawing()
+    for label, point in {
+        "A": (-160, -90, 40), "B": (-100, -90, 40), "C": (-100, -20, 40), "D": (-160, -20, 40),
+        "E": (-130, -70, 20), "F": (-130, -30, 20), "G": (-130, -30, 60), "H": (-130, -70, 60),
+    }.items():
+        drawing.point(label, point)
+    result = drawing.solve("plane_intersection", {"polygons": [list("ABCD"), list("EFGH")]})
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert sorted(xyz(candidate, label) for label in ("I0a", "I0b")) == [(-130, -70, 40), (-130, -30, 40)]
+
+
+def test_coplanar_completion_uses_partial_projections():
+    drawing = Drawing()
+    drawing.point("A", (-160, -80, 20))
+    drawing.point("B", (-120, -80, 20))
+    drawing.point("C", (-150, -50, 50))
+    drawing.point("P", (-140, -60, 40), views=("top",))
+    drawing.point("Q", (-130, -70, 30), views=("front",))
+    result = drawing.solve("coplanar_completion", {"plane_points": list("ABC"), "contour": list("AQPC")})
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert xyz(candidate, "P") == pytest.approx((-140, -60, 40))
+    assert xyz(candidate, "Q") == pytest.approx((-130, -70, 30))
+
+
+def test_equal_lines_preserves_underdetermination_of_partial_endpoints():
+    drawing = Drawing()
+    drawing.point("A", (-150, -50, 45))
+    drawing.point("B", (-100, -50, 45))
+    drawing.point("C", (-130, -60, 25), views=("front",))
+    drawing.point("D", (-130, -30, 65), views=("top",))
+    result = drawing.solve("equal_length_intersecting_lines", {})
+    assert result.status == SolveStatus.UNDERDETERMINED, result.reason
+    assert result.validation["intersection"] == [-130, -50, 45]
+
+
+def test_equilateral_honors_requested_method_and_keeps_both_branches():
+    drawing = Drawing()
+    drawing.point("A", (-160, -80, 20))
+    drawing.point("B", (-120, -80, 20))
+    drawing.point("C", (-150, -50, 50))
+    result = drawing.solve("equilateral_in_plane", {"methods": ["change_of_planes"]})
+    assert result.status == SolveStatus.AMBIGUOUS, result.reason
+    assert [candidate.method for candidate in result.candidates] == ["change_of_planes", "change_of_planes"]
+    assert xyz(result.candidates[0], "D") != xyz(result.candidates[1], "D")
+
+
+def test_shared_axis_conflict_stops_before_solving():
+    drawing = Drawing()
+    drawing.point("C", (-119.5, -40, 80), x_offsets={"top": 15})
+    result = drawing.solve("line_through_point_transversal", {})
+    assert result.status == SolveStatus.CALIBRATION_CONFLICT
+    assert result.candidates == []
+    assert result.validation["alignment"]["ok"] is False
+    assert result.validation["alignment"]["max_residual_px"] == 15
+
+
+def test_missing_local_feature_stays_unconfirmed():
+    drawing = Drawing()
+    drawing.point("A", (-140, -80, 20), views=("front",))
+    drawing.mask.fill(0)
+    result = drawing.solve("line_through_point_transversal", {})
+    assert result.status == SolveStatus.CALIBRATION_CONFLICT
+    assert result.candidates == []
+    assert result.validation["snap_summary"]["unconfirmed_ids"] == ["A:A:front"]
+
+
+@pytest.mark.parametrize("extracted, success, missing_response", [
+    (None, True, True), (None, True, False), (None, False, False),
+    ({"operation": "unknown", "anchors": []}, True, False),
+    ({"operation": "cone_surface_projection"}, True, False),
+])
+def test_invalid_or_missing_vlm_output(extracted, success, missing_response):
+    result = Drawing().call(extracted, success=success, missing_response=missing_response)
+    assert result.status == SolveStatus.INVALID_INPUT
+    assert result.candidates == []
+    assert result.reason
+
+
+def test_frames_keep_first_angle_depth_with_miter_and_box_fallback():
+    layout = Drawing().layout
+    frames = build_descriptive_frames(layout)
+    assert frames["left"].scale_x == 0.8
+    assert pixel_to_view((90, 230), frames["top"]) == (-120, -50)
+    assert pixel_to_view((250, 100), frames["left"]) == (50, 80)
+
+    layout.layout_evidence = LayoutEvidence()
+    layout.view_regions = [
+        ViewRegion(id="F", view="front", box=BBox(x=20, y=40, w=100, h=70)),
+        ViewRegion(id="T", view="top", box=BBox(x=25, y=150, w=90, h=50)),
+        ViewRegion(id="L", view="left", target_box=BBox(x=180, y=40, w=70, h=70)),
+    ]
+    frames = build_descriptive_frames(layout)
+    assert frames["front"].origin == frames["top"].origin == (20, 130)
+    assert frames["left"].origin == (150, 130)
+    assert all(frame.scale_x == 1 and frame.scale_y == -1 for frame in frames.values())
