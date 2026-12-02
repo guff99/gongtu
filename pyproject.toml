@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gongtu-v2"
+version = "0.1.0"
+description = "First-angle engineering drawing tools"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "cadquery==2.8.0",
+    "cadquery-ocp==7.9.3.1",
+    "numpy",
+    "pillow",
+    "opencv-python-headless",
+    "openai",
+    "pydantic>=2.0",
+    "python-dotenv",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+gongtu = "gongtu_v2.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = {find = {where = ["src"]}}
+
+[tool.setuptools.package-data]
+"gongtu_v2.viewer" = ["assets/*", "VENDOR_NOTICE.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

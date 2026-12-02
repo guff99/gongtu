@@ -1,0 +1,1 @@
+"""Mechanical drawing solver interfaces."""
