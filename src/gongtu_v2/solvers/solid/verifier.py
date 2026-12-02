@@ -1,0 +1,623 @@
+"""Align first-angle HLR projections to printed ink and verify the fit."""
+
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass
+from itertools import product
+from math import ceil, hypot, isfinite
+from pathlib import Path
+
+import cv2
+import numpy as np
+from pydantic import BaseModel, Field
+
+from gongtu_v2.contracts import (
+    BBox,
+    OrthoViewName,
+    ProblemViewLayout,
+    RenderFrame,
+    ViewProjection2D,
+)
+from gongtu_v2.vision.view_regions import LoadedViewLayout
+
+
+class ViewChamferMetrics(BaseModel):
+    view: OrthoViewName
+    tau_px: float
+    recall_coverage: float
+    precision_coverage: float
+    recall_p90_px: float
+    precision_p90_px: float
+    recall_mean_px: float
+    precision_mean_px: float
+    partial_known: bool = False
+    passed: bool
+
+
+class VerificationReport(BaseModel):
+    passed: bool
+    score: float = Field(ge=0, le=1)
+    per_view: dict[OrthoViewName, ViewChamferMetrics]
+    render_frames: dict[OrthoViewName, RenderFrame]
+    anisotropic_scan_ratio: float
+    summary: str
+    overlay_paths: list[str] = Field(default_factory=list)
+
+
+_Projection = dict | ViewProjection2D
+_Path = tuple[np.ndarray, bool]
+_VIEWS: tuple[OrthoViewName, ...] = ("front", "top", "left")
+# Width, height and depth scales follow their engineering axes. The two
+# depth translations remain independent until a transfer datum is available.
+_SCALE_AXES = {"front": (0, 1), "top": (0, 2), "left": (2, 1)}
+_ORIGIN_AXES = {"front": (0, 1), "top": (0, 2), "left": (3, 1)}
+
+
+def _projection_dict(projection: _Projection) -> dict:
+    return projection.model_dump() if isinstance(projection, ViewProjection2D) else projection
+
+
+def _paths(projection: _Projection) -> list[_Path]:
+    data = _projection_dict(projection)
+    paths = []
+    curve_ids = set()
+    for curve in data.get("curves", ()):
+        vertices = curve["vertices"]
+        if len(vertices) >= 2:
+            paths.append((np.asarray(vertices, dtype=float), curve.get("visibility") == "hidden"))
+            if curve.get("source_id") is not None:
+                curve_ids.add(curve["source_id"])
+    for line in data.get("lines", ()):
+        if line.get("source_id") not in curve_ids:
+            paths.append((np.asarray([line["start"], line["end"]], dtype=float),
+                          line.get("kind") in ("dashed", "center")))
+    return paths
+
+
+def _bounds(paths: list[_Path]) -> np.ndarray | None:
+    if not paths:
+        return None
+    vertices = np.concatenate([vertices for vertices, _ in paths])
+    return np.stack((vertices.min(axis=0), vertices.max(axis=0)))
+
+
+def _projection_bounds(projection: _Projection) -> np.ndarray | None:
+    bounds = projection.get("bounds") if isinstance(projection, dict) else None
+    return np.asarray(bounds, dtype=float).reshape(2, 2) if bounds is not None else _bounds(_paths(projection))
+
+
+def _box(layout: ProblemViewLayout, view: OrthoViewName) -> BBox | None:
+    return next((r.box for r in layout.view_regions if r.view == view and r.box is not None), None)
+
+
+def _target_box(layout: ProblemViewLayout, view: OrthoViewName) -> BBox | None:
+    return next((r.target_box for r in layout.view_regions
+                 if r.view == view and r.target_box is not None), None) or _box(layout, view)
+
+
+def _frame(origin, sx: float, sy: float, ratio: float, mode: str) -> RenderFrame:
+    ox, oy = map(float, origin)
+    sx, sy = float(sx), float(sy)
+    matrix = (sx, 0.0, ox, 0.0, sy, oy) if mode == "fixed_affine" else None
+    return RenderFrame(origin=(ox, oy), scale_x=sx, scale_y=sy, matrix=matrix,
+                       anisotropic_scan_ratio=ratio, mode=mode)
+
+
+def _mapped(vertices: np.ndarray, frame: RenderFrame) -> np.ndarray:
+    matrix = np.asarray(frame.to_matrix_2x3()).reshape(2, 3)
+    return vertices @ matrix[:, :2].T + matrix[:, 2]
+
+
+def _draw(image: np.ndarray, vertices: np.ndarray, color, width: int) -> None:
+    # Retain subpixel positions during scale/translation refinement.
+    points = np.clip(np.rint(vertices * 16), -(2**30), 2**30).astype(np.int32)
+    cv2.polylines(image, [points], False, color, width, shift=4)
+
+
+def _distance_to_ink(mask: np.ndarray) -> np.ndarray:
+    return cv2.distanceTransform((mask == 0).astype(np.uint8), cv2.DIST_L2, 3)
+
+
+def _stroke_width(obs: np.ndarray) -> int:
+    if not np.any(obs):
+        return 1
+    # Local maxima of the foreground distance field approximate stroke radii.
+    # cv2 thickness 1, 2 and 3 correspond to center rows about 1, 3 and 5 px wide.
+    foreground = np.pad((obs > 0).astype(np.uint8), 1)
+    radii = _distance_to_ink(1 - foreground)
+    ridges = (radii > 0) & (radii == cv2.dilate(radii, np.ones((3, 3), np.uint8)))
+    return min(4, max(1, round(float(np.median(radii[ridges])) / .955)))
+
+
+@dataclass
+class _KnownInk:
+    view: OrthoViewName
+    box: BBox
+    obs: np.ndarray
+    paths: list[_Path]
+    bounds: np.ndarray | None
+    ink_bounds: np.ndarray | None
+    width: int
+    partial: bool
+
+    @property
+    def tau(self) -> float:
+        return max(3.0, .015 * min(self.box.w, self.box.h))
+
+
+def _known_ink(projections, layout, known_views, partial_known_views) -> list[_KnownInk]:
+    mask = layout.clean_binary_mask
+    height, width = mask.shape
+    result = []
+    for view in dict.fromkeys(known_views):
+        box = _box(layout.layout, view)
+        if box is None:
+            continue
+        x0, y0 = max(0, box.x), max(0, box.y)
+        x1, y1 = min(width, box.x + box.w), min(height, box.y + box.h)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        obs = mask[y0:y1, x0:x1]
+        box = BBox(x=x0, y=y0, w=x1 - x0, h=y1 - y0)
+        yy, xx = np.nonzero(obs)
+        ink_bounds = (np.array([[xx.min() + x0, yy.min() + y0],
+                                [xx.max() + x0, yy.max() + y0]]) if xx.size else None)
+        paths = _paths(projections.get(view, {}))
+        result.append(_KnownInk(view, box, obs, paths, _bounds(paths), ink_bounds,
+                                _stroke_width(obs), view in partial_known_views))
+    return result
+
+
+class _ChamferCrop:
+    """Measure both directions, including predicted marks beyond the ink box."""
+
+    def __init__(self, ink: _KnownInk, lower, upper):
+        self.ink = ink
+        self.lower = np.asarray(lower)
+        self.upper = np.asarray(upper)
+        self.obs = np.zeros(tuple(self.upper - self.lower)[::-1], dtype=np.uint8)
+        x, y = np.array([ink.box.x, ink.box.y]) - self.lower
+        self.obs[y:y + ink.box.h, x:x + ink.box.w] = ink.obs > 0
+        self.has_obs = bool(np.any(self.obs))
+        self.dt_obs = _distance_to_ink(self.obs) if self.has_obs else None
+        self.penalty = hypot(*self.obs.shape) + 1
+
+    def distances(self, paths: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        projected = np.zeros_like(self.obs)
+        for vertices in paths:
+            # Score the edge support independently of the printed dash phase.
+            _draw(projected, vertices - self.lower, 1, self.ink.width)
+        has_proj = bool(np.any(projected))
+        recall = (_distance_to_ink(projected)[self.obs > 0]
+                  if has_proj and self.has_obs else np.array([self.penalty]))
+        precision = (self.dt_obs[projected > 0]
+                     if has_proj and self.has_obs else np.array([self.penalty]))
+        return recall, precision
+
+
+def _metrics(ink: _KnownInk, frame: RenderFrame | None) -> ViewChamferMetrics:
+    lower = np.array([ink.box.x, ink.box.y])
+    upper = lower + (ink.box.w, ink.box.h)
+    paths = [_mapped(vertices, frame) for vertices, _ in ink.paths] if frame else []
+    overflow = False
+    if paths:
+        vertices = np.concatenate(paths)
+        wanted_lower = np.minimum(lower, np.floor(vertices.min(axis=0)) - ink.width)
+        wanted_upper = np.maximum(upper, np.ceil(vertices.max(axis=0)) + ink.width + 1)
+        # Keep wildly misplaced geometry from allocating a page-sized distance
+        # field several times over. Such a fit cannot pass full-view precision.
+        margin = 2 * max(ink.box.w, ink.box.h)
+        overflow = bool(np.any(wanted_lower < lower - margin) or np.any(wanted_upper > upper + margin))
+        lower = np.maximum(wanted_lower, lower - margin).astype(int)
+        upper = np.minimum(wanted_upper, upper + margin).astype(int)
+    crop = _ChamferCrop(ink, lower, upper)
+    recall, precision = crop.distances(paths)
+    if overflow:
+        precision = np.array([crop.penalty])
+    recall_coverage, precision_coverage = (float(np.mean(d <= ink.tau)) for d in (recall, precision))
+    recall_p90, precision_p90 = (float(np.percentile(d, 90)) for d in (recall, precision))
+    return ViewChamferMetrics(
+        view=ink.view, tau_px=ink.tau, partial_known=ink.partial,
+        recall_coverage=recall_coverage, precision_coverage=precision_coverage,
+        recall_p90_px=recall_p90, precision_p90_px=precision_p90,
+        recall_mean_px=float(recall.mean()), precision_mean_px=float(precision.mean()),
+        passed=recall_coverage >= .85 and recall_p90 <= ink.tau and (
+            ink.partial or (precision_coverage >= .85 and precision_p90 <= ink.tau)),
+    )
+
+
+def _preferred_median(full: list[float], partial: list[float], default: float) -> float:
+    values = full or partial
+    return float(np.median(values)) if values else default
+
+
+def _search(initial: np.ndarray, steps: np.ndarray, loss) -> tuple[np.ndarray, float]:
+    best = initial.copy()
+    best_loss = loss(best)
+    for factor in (1, .5, .25, .125, .0625, .03125):
+        for _ in range(4):
+            before = best_loss
+            for index, step in enumerate(steps):
+                base = best
+                for delta in (-step * factor, step * factor):
+                    trial = base.copy()
+                    trial[index] += delta
+                    value = loss(trial)
+                    if value < best_loss - 1e-6:
+                        best, best_loss = trial, value
+            if best_loss == before:
+                break
+    return best, best_loss
+
+
+def align_known_views(
+    projections: Mapping[str, _Projection],
+    layout: LoadedViewLayout,
+    known_views: Sequence[OrthoViewName],
+    partial_known_views: Sequence[OrthoViewName] = (),
+    max_anisotropic_ratio: float = 1.20,
+) -> dict[OrthoViewName, RenderFrame]:
+    """Fit shared translations and a uniform scale, with bounded scan stretch."""
+    return _align_known_ink(_known_ink(projections, layout, known_views, partial_known_views),
+                            max_anisotropic_ratio)
+
+
+def _align_known_ink(known_ink: list[_KnownInk], max_anisotropic_ratio: float) -> dict[OrthoViewName, RenderFrame]:
+    if not isfinite(max_anisotropic_ratio) or max_anisotropic_ratio < 1:
+        raise ValueError("max_anisotropic_ratio must be finite and at least 1")
+    inks = [ink for ink in known_ink
+            if ink.bounds is not None and ink.ink_bounds is not None]
+    if not inks:
+        return {}
+
+    scale_samples = [[[], []] for _ in range(3)]
+    center_samples = [[[], []] for _ in range(4)]
+    for ink in inks:
+        for i, (axis, origin) in enumerate(zip(_SCALE_AXES[ink.view], _ORIGIN_AXES[ink.view])):
+            extent = ink.bounds[1, i] - ink.bounds[0, i]
+            pixels = ink.ink_bounds[1, i] - ink.ink_bounds[0, i] - 2 * (ink.width - 1)
+            if extent > 0 and pixels > 0:
+                scale_samples[axis][ink.partial].append(pixels / extent)
+            center_samples[origin][ink.partial].append(ink.bounds[:, i].mean())
+
+    full, partial = ([v for samples in scale_samples for v in samples[i]] for i in range(2))
+    uniform_scale = _preferred_median(full, partial, 1.0)
+    active_scales = sorted({axis for ink in inks for axis in _SCALE_AXES[ink.view]})
+    active_origins = sorted({axis for ink in inks for axis in _ORIGIN_AXES[ink.view]})
+    world_centers = [_preferred_median(*samples, 0.0) for samples in center_samples]
+    origin_index = {axis: i for i, axis in enumerate(active_origins)}
+    scale_index = {axis: i for i, axis in enumerate(active_scales)}
+
+    def initial_centers(scales):
+        samples = [[[], []] for _ in active_origins]
+        for ink in inks:
+            axes = _SCALE_AXES[ink.view]
+            for i, axis in enumerate(_ORIGIN_AXES[ink.view]):
+                signed = scales[axes[i]] * (1 if i == 0 else -1)
+                pixel = ink.ink_bounds[:, i].mean() + signed * (world_centers[axis] - ink.bounds[:, i].mean())
+                samples[origin_index[axis]][ink.partial].append(pixel)
+        return [_preferred_median(*values, 0.0) for values in samples]
+
+    def make_frames(centers, scales, mode):
+        ratio = max(scales.values()) / min(scales.values())
+        frames = {}
+        for ink in inks:
+            x, y = _ORIGIN_AXES[ink.view]
+            width, height = _SCALE_AXES[ink.view]
+            sx, sy = scales[width], -scales[height]
+            origin = (centers[origin_index[x]] - sx * world_centers[x],
+                      centers[origin_index[y]] - sy * world_centers[y])
+            frames[ink.view] = _frame(origin, sx, sy, ratio, mode)
+        return frames
+
+    crops = []
+    origin_steps = np.zeros(len(active_origins))
+    for ink in inks:
+        span = np.array([ink.box.w, ink.box.h])
+        pad = max(12, ceil(.25 * max(span)))
+        start = np.array([ink.box.x, ink.box.y])
+        crops.append(_ChamferCrop(ink, start - pad, start + span + pad))
+        for i, axis in enumerate(_ORIGIN_AXES[ink.view]):
+            index = origin_index[axis]
+            origin_steps[index] = max(origin_steps[index], .12 * span[i], 4)
+
+    center_count = len(active_origins)
+
+    def fit(scale_seed, centers, anisotropic):
+        mode = "anisotropic" if anisotropic else "similarity"
+
+        def frames(parameters):
+            factors = parameters[center_count:]
+            scales = {axis: uniform_scale * factors[scale_index[axis] if anisotropic else 0]
+                      for axis in active_scales}
+            return make_frames(parameters[:center_count], scales, mode)
+
+        def loss(parameters):
+            factors = parameters[center_count:]
+            if min(factors) <= .1 or max(factors) > 4:
+                return float("inf")
+            transforms = frames(parameters)
+            distances = []
+            for crop in crops:
+                ink = crop.ink
+                transform = transforms[ink.view]
+                paths = [_mapped(vertices, transform) for vertices, _ in ink.paths]
+                recall, precision = crop.distances(paths)
+                if ink.partial:
+                    distances.append(float(recall.mean()))
+                    continue
+                bounds = _mapped(ink.bounds, transform)
+                outside = (np.maximum(crop.lower - bounds.min(axis=0), 0)
+                           + np.maximum(bounds.max(axis=0) - (crop.upper - 1), 0)).sum()
+                distances.append(float((recall.mean() + precision.mean()) / 2 + outside))
+            return float(np.mean(distances))
+
+        start = np.r_[centers, scale_seed]
+        steps = np.r_[origin_steps, np.full(len(scale_seed), .12)]
+        best, value = _search(start, steps, loss)
+        return frames(best), value, best
+
+    uniform_scales = dict.fromkeys(active_scales, uniform_scale)
+    uniform, uniform_loss, uniform_parameters = fit([1.0], initial_centers(uniform_scales), False)
+    if max_anisotropic_ratio == 1 or uniform_loss == 0:
+        return uniform
+
+    estimated = {axis: _preferred_median(*scale_samples[axis], uniform_scale) for axis in active_scales}
+    estimated_factors = np.array([estimated[axis] / uniform_scale for axis in active_scales])
+    # Independent axes can use the bbox estimate or start from the uniform fit.
+    # Try both because omitted lines can make the bbox estimate misleading.
+    candidates = [fit(np.repeat(uniform_parameters[-1], len(active_scales)),
+                      uniform_parameters[:center_count], True)]
+    if np.all((estimated_factors > .1) & (estimated_factors <= 4)):
+        candidates.append(fit(estimated_factors, initial_centers(estimated), True))
+    uniform_passes = all(_metrics(ink, uniform[ink.view]).passed for ink in inks)
+    for fitted, loss, _ in sorted(candidates, key=lambda candidate: candidate[1]):
+        ratio = next(iter(fitted.values())).anisotropic_scan_ratio
+        if ratio > max_anisotropic_ratio or ratio == 1 or loss >= uniform_loss:
+            continue
+        if not uniform_passes or loss <= .85 * uniform_loss:
+            return fitted
+    return uniform
+
+
+def _transfer_datum(layout: ProblemViewLayout, missing: OrthoViewName, front: BBox,
+                    side: BBox | None, top: BBox | None) -> tuple[float, float, float] | None:
+    evidence = layout.layout_evidence
+    right, bottom = front.x + front.w, front.y + front.h
+    x = (right + side.x) / 2 if side else float(right)
+    y = (bottom + top.y) / 2 if top else float(bottom)
+    miters = [m for m in evidence.miter_lines_45 if m.slope > 0]
+    if miters:
+        miter = min(miters, key=lambda m: (hypot(m.x_oz - x, m.y_ox - y), m.x_oz, m.y_ox, m.slope))
+        return miter.x_oz, miter.y_ox, miter.slope
+
+    # With an implied 45-degree transfer, a lone guide on the missing-view
+    # side fixes that datum. Use the center of the known-view gap for its mate.
+    xs, ys = evidence.vertical_guides_x, evidence.horizontal_guides_y
+    if (missing == "left" and xs) or (missing == "top" and ys):
+        return (min(xs, key=lambda guide: (abs(guide - x), guide)) if xs else x,
+                min(ys, key=lambda guide: (abs(guide - y), guide)) if ys else y, 1.0)
+    return None
+
+
+def derive_missing_view_frames(
+    known_frames: Mapping[OrthoViewName, RenderFrame],
+    projections: Mapping[str, _Projection],
+    layout: ProblemViewLayout,
+    symmetry_axis_y0: bool = False,
+) -> dict[OrthoViewName, RenderFrame]:
+    """Derive the third first-angle frame from two aligned known views."""
+    missing = [view for view in _VIEWS if view not in known_frames]
+    if len(missing) != 1:
+        return {}
+    view = missing[0]
+    ratio = max(frame.anisotropic_scan_ratio for frame in known_frames.values())
+
+    def fixed(ox, oy, sx, sy):
+        return {view: _frame((ox, oy), sx, sy, ratio, "fixed_affine")}
+
+    # Use the effective affine coefficients if a caller supplies a matrix.
+    if view == "front":
+        sx, _, ox, _, _, _ = known_frames["top"].to_matrix_2x3()
+        _, _, _, _, sy, oy = known_frames["left"].to_matrix_2x3()
+        return fixed(ox, oy, sx, sy)
+
+    sx_front, _, ox_front, _, sy_front, oy_front = known_frames["front"].to_matrix_2x3()
+    front = _box(layout, "front")
+    if front is None:
+        front_bounds = _projection_bounds(projections.get("front", {}))
+        if front_bounds is None:
+            front = BBox(x=round(ox_front), y=round(oy_front), w=0, h=0)
+        else:
+            pixels = _mapped(front_bounds, known_frames["front"])
+            lower = np.floor(pixels.min(axis=0)).astype(int)
+            upper = np.ceil(pixels.max(axis=0)).astype(int)
+            front = BBox(x=int(lower[0]), y=int(lower[1]),
+                         w=int(upper[0] - lower[0]), h=int(upper[1] - lower[1]))
+    right, bottom = front.x + front.w, front.y + front.h
+    gap = max(8, round(.08 * min(front.w, front.h)))
+    side, top = _target_box(layout, "left"), _target_box(layout, "top")
+    datum = _transfer_datum(layout, view, front, side, top)
+    bounds = _projection_bounds(projections.get(view, {}))
+
+    if view == "left":
+        _, _, _, _, sy_top, oy_top = known_frames["top"].to_matrix_2x3()
+        if datum:
+            x_oz, y_ox, slope = datum
+            return fixed(x_oz + (oy_top - y_ox) / slope, oy_front, -sy_top / slope, sy_front)
+        sx = abs(sy_top)
+        min_u = bounds[0, 0] if bounds is not None else 0.0
+        return fixed((side.x if side else right + gap) - sx * min_u, oy_front, sx, sy_front)
+
+    sx_left, _, ox_left, _, _, _ = known_frames["left"].to_matrix_2x3()
+    if datum:
+        x_oz, y_ox, slope = datum
+        return fixed(ox_front, y_ox + slope * (ox_left - x_oz), sx_front, -slope * sx_left)
+    sy = -abs(sx_left)
+    min_v, max_v = bounds[:, 1] if bounds is not None else (0.0, 0.0)
+    if top:
+        axis_v = 0.0 if symmetry_axis_y0 else (min_v + max_v) / 2
+        oy = top.y + top.h / 2 - sy * axis_v
+    else:
+        # Place the uppermost mark below the front. The resulting origin is
+        # the derived symmetry axis when the model is centered at v = 0.
+        oy = bottom + gap - sy * max_v
+    return fixed(ox_front, oy, sx_front, sy)
+
+
+def _coverage(metrics: ViewChamferMetrics) -> float:
+    return (metrics.recall_coverage if metrics.partial_known
+            else min(metrics.recall_coverage, metrics.precision_coverage))
+
+
+def verify_projections(
+    projections: Mapping[str, _Projection],
+    layout: LoadedViewLayout,
+    known_views: Sequence[OrthoViewName],
+    partial_known_views: Sequence[OrthoViewName] = (),
+    max_anisotropic_ratio: float = 1.20,
+    *,
+    symmetry_axis_y0: bool = False,
+    overlay_path: str | Path | None = None,
+) -> VerificationReport:
+    """Align and score the known views, and derive the remaining render frame."""
+    inks = _known_ink(projections, layout, known_views, partial_known_views)
+    frames = _align_known_ink(inks, max_anisotropic_ratio)
+    ratio = max((frame.anisotropic_scan_ratio for frame in frames.values()), default=1.0)
+    per_view = {ink.view: _metrics(ink, frames.get(ink.view)) for ink in inks}
+    unavailable = [view for view in dict.fromkeys(known_views) if view not in per_view]
+    passed = bool(per_view) and not unavailable and ratio <= max_anisotropic_ratio and all(
+        metrics.passed for metrics in per_view.values())
+    score = sum(_coverage(metrics) for metrics in per_view.values()) / max(1, len(set(known_views)))
+
+    if per_view:
+        worst = min(per_view.values(), key=lambda m: (m.passed, _coverage(m), -max(
+            m.recall_p90_px, 0 if m.partial_known else m.precision_p90_px) / m.tau_px))
+        gap = worst.recall_coverage - worst.precision_coverage
+        summary = (f"Worst measured view is {worst.view} ({'partial' if worst.partial_known else 'full'}). "
+                   f"recall {worst.recall_coverage:.1%}, precision {worst.precision_coverage:.1%} "
+                   f"(gap {gap:+.1%}). P90 {worst.recall_p90_px:.1f}/{worst.precision_p90_px:.1f} px "
+                   f"at {worst.tau_px:.1f} px tolerance. Scan scale ratio {ratio:.3f}.")
+    else:
+        summary = f"No known views could be measured. Scan scale ratio {ratio:.3f}."
+    if unavailable:
+        summary += f" Missing usable regions for {', '.join(unavailable)}."
+
+    # A missing frame for a requested known view means alignment failed there.
+    # It must not be replaced by a frame inferred for an unprinted target.
+    if len(frames) == len(set(known_views)):
+        frames.update(derive_missing_view_frames(frames, projections, layout.layout, symmetry_axis_y0))
+    overlay_paths = []
+    if overlay_path is not None:
+        overlay_paths.append(str(_write_overlay(layout, projections, frames, overlay_path, per_view)))
+    return VerificationReport(passed=passed, score=score, per_view=per_view, render_frames=frames,
+                              anisotropic_scan_ratio=ratio, summary=summary, overlay_paths=overlay_paths)
+
+
+def _lengths(vertices: np.ndarray) -> np.ndarray:
+    return np.r_[0, np.cumsum(np.linalg.norm(np.diff(vertices, axis=0), axis=1))]
+
+
+def _interpolate(vertices: np.ndarray, distances: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    return np.column_stack([np.interp(positions, distances, column) for column in vertices.T])
+
+
+def _draw_dashed(image, vertices, color, width):
+    distances = _lengths(vertices)
+    for start in np.arange(0, distances[-1], 11.0):
+        stop = min(start + 7, distances[-1])
+        ends = _interpolate(vertices, distances, np.array([start, stop]))
+        interior = vertices[(distances > start) & (distances < stop)]
+        _draw(image, np.vstack((ends[0], interior, ends[1])), color, width)
+
+
+def _write_overlay(layout, projections, frames, out_path, metrics) -> Path:
+    obs = layout.clean_binary_mask
+    if not obs.size:
+        raise ValueError("Cannot render an overlay for an empty image")
+    image = np.full((*obs.shape, 3), 255, dtype=np.uint8)
+    image[obs > 0] = (220, 90, 40)
+    for view in _VIEWS:
+        frame = frames.get(view)
+        view_metrics = metrics.get(view)
+        if frame is None and view_metrics is None:
+            continue
+        box = _target_box(layout.layout, view)
+        vertices_for_label = []
+        if frame is not None:
+            for vertices, dashed in _paths(projections.get(view, {})):
+                pixel_vertices = _mapped(vertices, frame)
+                vertices_for_label.append(pixel_vertices)
+                draw = _draw_dashed if dashed else _draw
+                draw(image, pixel_vertices, (40, 40, 230), 1)
+        if box is None:
+            if not vertices_for_label:
+                continue
+            x, y = np.concatenate(vertices_for_label).min(axis=0)
+        else:
+            x, y = box.x, box.y
+        label = view
+        if view_metrics is not None:
+            m = view_metrics
+            label += (f" R {m.recall_coverage:.0%} P {m.precision_coverage:.0%}"
+                      f" P90 {m.recall_p90_px:.1f}/{m.precision_p90_px:.1f}px")
+        font, size = cv2.FONT_HERSHEY_SIMPLEX, .4
+        text_width, _ = cv2.getTextSize(label, font, size, 1)[0]
+        anchor = (max(0, min(round(x), obs.shape[1] - text_width - 1)),
+                  max(0, min(max(12, round(y) - 5), obs.shape[0] - 1)))
+        cv2.putText(image, label, anchor, font, size, (255, 255, 255), 3, cv2.LINE_AA)
+        cv2.putText(image, label, anchor, font, size, (30, 30, 30), 1, cv2.LINE_AA)
+
+    path = Path(out_path)
+    ok, encoded = cv2.imencode(path.suffix or ".png", image)
+    if not ok:
+        raise OSError(f"Could not encode diagnostic overlay to {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(encoded.tobytes())
+    return path
+
+
+def render_diagnostic_overlay(
+    layout: LoadedViewLayout,
+    projections: Mapping[str, _Projection],
+    frames: Mapping[OrthoViewName, RenderFrame],
+    out_path: str | Path,
+) -> Path:
+    """Write a blue-observed, red-projected diagnostic in source pixels."""
+    metrics = {ink.view: _metrics(ink, frames[ink.view])
+               for ink in _known_ink(projections, layout, list(frames), ())
+               if ink.ink_bounds is not None}
+    return _write_overlay(layout, projections, frames, out_path, metrics)
+
+
+def mark_context_edges(
+    projection: _Projection,
+    frame: RenderFrame,
+    clean_binary_mask: np.ndarray,
+    tau_ctx_px: float = 5.5,
+    min_overlap_ratio: float = .90,
+) -> _Projection:
+    """Copy a projection and tag edges supported by the original page ink."""
+    if not isfinite(tau_ctx_px) or tau_ctx_px < 0 or not 0 < min_overlap_ratio <= 1:
+        raise ValueError("Expected a finite nonnegative tolerance and an overlap ratio in (0, 1]")
+    data = deepcopy(_projection_dict(projection))
+    height, width = clean_binary_mask.shape
+    dt_obs = _distance_to_ink(clean_binary_mask) if np.any(clean_binary_mask) else None
+
+    def role(vertices):
+        if dt_obs is None or len(vertices) < 2:
+            return "answer"
+        pixels = _mapped(np.asarray(vertices, dtype=float), frame)
+        distances = _lengths(pixels)
+        count = max(9, ceil(distances[-1]) + 1)
+        positions = np.linspace(0, distances[-1], min(count, 8193))
+        x, y = np.rint(_interpolate(pixels, distances, positions)).T
+        inside = (0 <= x) & (x < width) & (0 <= y) & (y < height)
+        hits = np.count_nonzero(dt_obs[y[inside].astype(int), x[inside].astype(int)] <= tau_ctx_px)
+        return "context" if hits / len(positions) >= min_overlap_ratio else "answer"
+
+    for line in data.get("lines", ()):
+        line["role"] = role([line["start"], line["end"]])
+    for curve in data.get("curves", ()):
+        curve["role"] = role(curve["vertices"])
+    return ViewProjection2D.model_validate(data) if isinstance(projection, ViewProjection2D) else data
