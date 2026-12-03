@@ -46,6 +46,61 @@ def _error_text(exc: Exception) -> str:
     return message.encode("utf-8", errors="replace").decode("utf-8")
 
 
+def _repair_for_step(shape, *, split_closed_faces=False):
+    """Try healing on a copy and accept only a valid solid with preserved volume."""
+    from cadquery import Shape
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.ShapeFix import ShapeFix_Shape
+    from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideClosed, ShapeUpgrade_UnifySameDomain
+
+    candidate = shape.copy().wrapped
+    if split_closed_faces:
+        divider = ShapeUpgrade_ShapeDivideClosed(candidate)
+        divider.SetNbSplitPoints(1)
+        if not divider.Perform():
+            return shape
+        fixed = divider.Result()
+    else:
+        fixer = ShapeFix_Shape(candidate)
+        fixer.Perform()
+        fixed = fixer.Shape()
+        if not fixed.IsNull() and not BRepCheck_Analyzer(fixed).IsValid():
+            unifier = ShapeUpgrade_UnifySameDomain(fixed)
+            unifier.Build()
+            fixed = unifier.Shape()
+    if fixed.IsNull() or not BRepCheck_Analyzer(fixed).IsValid():
+        return shape
+
+    repaired = Shape.cast(fixed)
+    volume, repaired_volume = shape.Volume(), repaired.Volume()
+    if (not math.isfinite(volume) or not math.isfinite(repaired_volume)
+            or volume <= 0 or repaired_volume <= 0
+            or abs(repaired_volume - volume) >= volume * 1e-3
+            or len(repaired.Solids()) != len(shape.Solids())):
+        return shape
+    return repaired
+
+
+def _export_step(shape, request, count):
+    from gongtu_v2.viewer.step_export import export_step
+
+    if not shape.isValid():
+        shape = _repair_for_step(shape)
+    options = {"backend": "ocp", "source_mode": request.source_mode,
+               "assumptions": request.assumptions, "expected_solids": count}
+    try:
+        return export_step(shape, request.export_step_path, **options)
+    except ValueError as exc:
+        if str(exc) != "shape must be a valid, non-null BRep" or not shape.isValid():
+            raise
+        # STEP readback can introduce intersecting wires at a periodic seam on
+        # tangent cylinders. Split closed faces before translating them again.
+        repaired = _repair_for_step(shape, split_closed_faces=True)
+        if repaired is shape:
+            raise
+        return export_step(repaired, request.export_step_path, **options)
+
+
 def _solve(request: SandboxRequest) -> SandboxResponse:
     guard = validate_cadquery_code(request.code)
     if not guard.ok:
@@ -65,8 +120,13 @@ def _solve(request: SandboxRequest) -> SandboxResponse:
             model = namespace["build_model"]()
 
         shape = model.val() if isinstance(model, cq.Workplane) else model
-        if not isinstance(shape, cq.Shape) or shape.wrapped.IsNull() or not shape.isValid():
+        if not isinstance(shape, cq.Shape) or shape.wrapped.IsNull():
             raise ValueError("build_model() must return a valid CadQuery solid or Workplane")
+        if not shape.isValid():
+            if request.export_step_path is not None:
+                shape = _repair_for_step(shape)
+            if not shape.isValid():
+                raise ValueError("build_model() must return a valid CadQuery solid or Workplane")
         count, volume = len(shape.Solids()), shape.Volume()
         if count < 1 or not math.isfinite(volume) or volume <= 0:
             raise ValueError("B-Rep must contain a solid and have positive finite volume")
@@ -86,11 +146,7 @@ def _solve(request: SandboxRequest) -> SandboxResponse:
                              validation=validation, captured_stdout=capture.getvalue())
     if request.export_step_path is not None:
         try:
-            from gongtu_v2.viewer.step_export import export_step
-
-            result.step_report = export_step(shape, request.export_step_path, backend="ocp",
-                                             source_mode=request.source_mode, assumptions=request.assumptions,
-                                             expected_solids=count)
+            result.step_report = _export_step(shape, request, count)
         except Exception as exc:
             result.status = SolveStatus.EXPORT_FAILED
             result.reason = _error_text(exc)

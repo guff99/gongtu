@@ -1,6 +1,7 @@
 from io import BytesIO
 from unittest.mock import create_autospec
 
+import cv2
 import numpy as np
 from PIL import Image
 import pytest
@@ -109,7 +110,8 @@ def test_tetrahedron_projects_missing_left_view_and_answers_five_blanks():
     for label, point in {"A": (-149.5, -30, 35), "B": (-99.5, -35, 35), "C": (-129.5, -74, 35),
                          "S": (-139.5, -60, 95), "K": (-139.5, -52, 35)}.items():
         drawing.point(label, point)
-    decision = RouteDecision(route="descriptive_geometry", confidence=1, target_views=["left"])
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, given_views=["front", "top"],
+                             target_views=["left"])
     result = drawing.solve("polyhedron_projection", {
         "faces": [list(face) for face in ("ABC", "ABS", "BCS", "CAS")],
         "classify_planes": [{"id": "base", "vertices": list("ABC")},
@@ -119,7 +121,15 @@ def test_tetrahedron_projects_missing_left_view_and_answers_five_blanks():
     }, decision=decision)
     assert result.status == SolveStatus.SOLVED, result.reason
     candidate, = result.candidates
-    assert list(candidate.projections) == ["left"]
+    assert set(candidate.projections) == {"front", "top", "left"}
+    for view in ("front", "top"):
+        assert {line.role for line in candidate.projections[view].lines} == {"given"}
+        assert {point.role for point in candidate.projections[view].points} == {"given"}
+    assert {line.role for line in candidate.projections["left"].lines} == {"answer"}
+    traces = [entity for step in candidate.steps for entity in step.get("entities", [])
+              if entity["role"] == "construction"]
+    assert any(entity["label"] == "45°" for entity in traces)
+    assert any(entity["label"] == "宽相等" for entity in traces)
     assert uv(candidate, "left", "S") == (60, 95)
     assert uv(candidate, "left", "K") == (52, 35)
     assert candidate.render_frames["left"].apply(*uv(candidate, "left", "S")) == (258, 85)
@@ -171,6 +181,36 @@ def test_cone_preserves_object_identity_and_hidden_branch_evidence():
     assert curves[-1].vertices[-1] == (-95.5, 65)
 
 
+def test_cone_uses_fitted_circle_for_fold_datum_and_solid_ink_for_curve_branch():
+    drawing = Drawing()
+    drawing.layout.layout_evidence = LayoutEvidence()
+    drawing.layout.view_regions = [
+        ViewRegion(id=view, view=view, box=BBox(x=x, y=y, w=w, h=h))
+        for view, x, y, w, h in [
+            ("front", 35, 50, 175, 100), ("top", 35, 210, 175, 110),
+            ("left", 220, 65, 150, 120),
+        ]
+    ]
+    drawing.point("S", (-155, -55, 55), object_id="cone")
+    drawing.point("O", (-55, -55, 55), object_id="cone")
+    drawing.point("P", (-105, -55, 60), views=("front",), object_id="seam")
+    drawing.point("Q", (-85, -55, 60), views=("front",), object_id="seam")
+    cv2.line(drawing.mask, (105, 120), (125, 120), 255, 3)
+    for anchor in drawing.anchors[-2:]:
+        anchor.update(kind="axis_point", approx_px=(round(anchor["approx_px"][0] - 3.25), 120))
+    cv2.circle(drawing.mask, (300, 125), 40, 255, 3)
+    drawing.anchors.append({"id": "center-left", "label": "O", "object_id": "cone",
+                            "view": "left", "kind": "circle_center", "radius_hint_px": 40,
+                            "approx_px": (299, 124)})
+    result = drawing.solve("cone_surface_projection", {
+        "cone": {"apex": "S", "base_center": "O"}, "polylines": [{"object_id": "seam", "points": ["P", "Q"]}],
+    })
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert candidate.render_frames["left"].origin == pytest.approx((245, 180), abs=1)
+    assert {c.visibility for c in candidate.object_projections["seam"]["front"].curves} == {"visible"}
+
+
 def test_plane_intersection_resolves_named_polygon_boundaries():
     drawing = Drawing()
     for label, point in {
@@ -178,7 +218,8 @@ def test_plane_intersection_resolves_named_polygon_boundaries():
         "E": (-130, -70, 20), "F": (-130, -30, 20), "G": (-130, -30, 60), "H": (-130, -70, 60),
     }.items():
         drawing.point(label, point)
-    result = drawing.solve("plane_intersection", {"polygons": [list("ABCD"), list("EFGH")]})
+    result = drawing.solve("plane_intersection", {"polygons": [list("ABCD"), list("EFGH")],
+                                                   "bounded_polygon": True})
     assert result.status == SolveStatus.SOLVED, result.reason
     candidate, = result.candidates
     assert sorted(xyz(candidate, label) for label in ("I0a", "I0b")) == [(-130, -70, 40), (-130, -30, 40)]
@@ -269,3 +310,64 @@ def test_frames_keep_first_angle_depth_with_miter_and_box_fallback():
     assert frames["front"].origin == frames["top"].origin == (20, 130)
     assert frames["left"].origin == (150, 130)
     assert all(frame.scale_x == 1 and frame.scale_y == -1 for frame in frames.values())
+
+
+def test_equilateral_merges_near_duplicate_observations_with_different_object_ids():
+    drawing = Drawing()
+    for label, point in {"A": (-160, -80, 20), "B": (-120, -80, 20), "C": (-150, -50, 50)}.items():
+        drawing.point(label, point)
+    drawing.anchors.append({**drawing.anchors[0], "id": "alternate-A",
+                            "object_id": "triangle", "approx_px": (50, 160)})
+    result = drawing.solve("equilateral_in_plane", {"methods": ["comprehensive"]})
+    assert result.status == SolveStatus.AMBIGUOUS, result.reason
+    assert "alternate-A" in {a["id"] for a in result.validation["alignment"]["adjusted_anchors"]}
+
+
+def test_repeated_equilateral_panels_keep_each_method_in_its_own_pixel_frame():
+    drawing = Drawing()
+    drawing.layout.height = 700
+    drawing.mask = np.zeros((700, 420), dtype=np.uint8)
+    for label, point in {"A": (-160, -80, 20), "B": (-120, -80, 20), "C": (-150, -50, 50)}.items():
+        drawing.point(label, point)
+    drawing.mask[310:600] = drawing.mask[:290]
+    for anchor in list(drawing.anchors):
+        x, y = anchor["approx_px"]
+        drawing.anchors.append({**anchor, "id": "second-" + anchor["id"], "approx_px": (x, y + 310)})
+    drawing.layout.layout_evidence = LayoutEvidence(horizontal_guides_y=[180, 490])
+    for shift in (0, 310):
+        for view, top in (("front", 120), ("top", 200)):
+            drawing.layout.view_regions.append(ViewRegion(id=f"{view}-{shift}", view=view,
+                                                          box=BBox(x=40, y=top + shift, w=90, h=60)))
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, subtask_specs=[
+        SubtaskSpec(kind="steps", method="comprehensive"),
+        SubtaskSpec(kind="steps", method="change_of_planes"),
+    ])
+    result = drawing.solve("equilateral_in_plane", {}, decision=decision)
+    assert result.status == SolveStatus.AMBIGUOUS, result.reason
+    assert {c.id for c in result.candidates} == {"cand-1", "cand-2", "cand-3", "cand-4"}
+    assert {c.method: c.render_frames["front"].origin[1] for c in result.candidates} == {
+        "comprehensive": 180, "change_of_planes": 490,
+    }
+
+
+def test_distance_accepts_uniform_top_translation_without_inventing_physical_scale():
+    drawing = Drawing()
+    for label, point in {"A": (-140, -80, 20), "B": (-110, -70, 70), "C": (-90, -30, 40)}.items():
+        drawing.point(label, point, x_offsets={"top": 20})
+    drawing.point("K", (-120, -40, 30), views=("front",))
+    result = drawing.solve("point_plane_distance", {"distance_mm": 15})
+    assert result.status == SolveStatus.BLOCKED_SCALE, result.reason
+    assert result.validation["alignment"]["top_x_offset_px"] == 20
+
+
+def test_equal_lines_ignores_optional_axis_and_recovers_a_partially_observed_endpoint():
+    drawing = Drawing()
+    drawing.point("A", (-150, -80, 45))
+    drawing.point("B", (-100, -80, 45))
+    drawing.point("C", (-125, -95, 25))
+    drawing.point("D", (-125, -65, 65), views=("top",))
+    drawing.anchors.append({"id": "origin", "label": "O", "view": "front",
+                            "kind": "axis_point", "approx_px": (210, 180)})
+    result = drawing.solve("equal_length_intersecting_lines", {})
+    assert result.status == SolveStatus.SOLVED, result.reason
+    assert xyz(result.candidates[0], "D") == pytest.approx((-125, -65, 65))

@@ -10,7 +10,7 @@ import pytest
 from gongtu_v2.config import AppConfig
 from gongtu_v2.contracts import BBox, ProblemViewLayout, RouteDecision, SolveStatus, ViewRegion
 from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
-from gongtu_v2.solvers.solid.pipeline import solve_solid_problem
+from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload, solve_solid_problem
 from gongtu_v2.vision.view_regions import LoadedViewLayout
 
 
@@ -140,12 +140,15 @@ def test_syntax_rejection_is_fed_back_before_corrected_model_passes():
     assert BAD_SYNTAX in refinement["user_text"]
     assert "sandbox_rejected" in refinement["user_text"]
     assert len(refinement["images"]) == 2
+    assert all("view crop" in caption for caption, _ in refinement["images"])
+    assert "fix that error before interpreting any overlay" in refinement["system_prompt"]
 
 
 @pytest.mark.parametrize("save_overlay", [False, True])
 def test_chamfer_failure_feeds_red_blue_overlay_to_corrected_model(tmp_path, save_overlay):
     image, loaded, decision = _box_problem()
-    client = _client(WRONG_CYLINDER, BOX)
+    plan = "Restore rectangular outlines with a 20 x 16 x 12 box."
+    client = _client(WRONG_CYLINDER, {"cadquery_code": BOX, "refinement_plan": plan})
     result, _, _ = solve_solid_problem(
         image, loaded, decision, client, out_dir=tmp_path if save_overlay else None,
         max_refinement_rounds=1, export_artifacts=False,
@@ -155,21 +158,50 @@ def test_chamfer_failure_feeds_red_blue_overlay_to_corrected_model(tmp_path, sav
     failed, passed = result.validation["refinement_history"]
     assert failed["status"] == "verification_failed"
     assert passed["status"] == "candidate_consistent"
+    assert passed["refinement_plan"] == plan
     assert failed["score"] < passed["score"]
     refinement = client.call_vision_json.call_args.kwargs
     assert WRONG_CYLINDER in refinement["user_text"]
-    assert failed["reason"] in refinement["user_text"]
+    assert failed["reason"] in refinement["user_text"] and "mismatch:" in failed["reason"]
+    for phrase in ("Ortho2CAD", "Visual Audit", "Discrepancy Diagnosis & Refinement Plan",
+                   "Surgical Code Revision", "quadrant mismatch", '"refinement_plan"',
+                   "TARGET", "GENERATED", "DIFF", "GREEN=matched", "THICK MAGENTA=EXTRA",
+                   "THICK BLUE=MISSED"):
+        assert phrase in refinement["system_prompt"]
     assert len(refinement["images"]) == 3
+    for (caption, board_png), view in zip(refinement["images"][:2], decision.given_views):
+        assert f"3-panel comparison for {view.upper()}" in caption
+        board = cv2.imdecode(np.frombuffer(board_png, np.uint8), cv2.IMREAD_COLOR)
+        assert board.shape[1] > 2.5 * board.shape[0]
+        if save_overlay:
+            assert (tmp_path / f"comparison_round_0_{view}.png").read_bytes() == board_png
     caption, png = refinement["images"][-1]
-    assert "Diagnostic overlay" in caption
+    assert caption == "Diagnostic overlay: blue original ink, red HLR projection"
     overlay = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
     assert np.any(np.all(overlay == (220, 90, 40), axis=-1))
     assert np.any(np.all(overlay == (40, 40, 230), axis=-1))
     if save_overlay:
         assert (tmp_path / "overlay_round_0.png").read_bytes() == png
-        assert len(result.artifacts.debug_overlays) == 2
+        assert [Path(path).name for path in result.artifacts.debug_overlays] == [
+            "overlay_round_0.png", "overlay_round_1.png",
+        ]
+        assert failed["comparison_paths"] == [
+            str(tmp_path / f"comparison_round_0_{view}.png") for view in decision.given_views
+        ]
+        assert sorted(p.name for p in tmp_path.glob("comparison_round_*.png")) == [
+            "comparison_round_0_front.png", "comparison_round_0_top.png",
+        ]
     else:
         assert result.artifacts.debug_overlays == failed["overlay_paths"] == []
+        assert "comparison_paths" not in failed
+
+
+def test_solid_draft_refinement_plan_is_optional():
+    assert SolidDraftPayload.model_validate({"cadquery_code": BOX}).refinement_plan == ""
+    payload = SolidDraftPayload.model_validate({
+        "cadquery_code": BOX, "refinement_plan": "Preserve the base and reduce the depth by 4 mm.",
+    })
+    assert payload.model_dump()["refinement_plan"] == payload.refinement_plan
 
 
 def test_exhausted_default_budget_exports_earlier_best_valid_brep(tmp_path):

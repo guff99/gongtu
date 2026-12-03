@@ -224,6 +224,35 @@ def test_step_round_trip_and_mesh(tmp_path, monkeypatch):
 
 
 @WINDOWS
+def test_step_round_trip_for_tangent_cylinder_union_and_cuts(tmp_path):
+    code = '''
+import cadquery as cq
+
+def build_model():
+    R, L, boss_top, r_axial, r_vert, sq_half = 30.0, 86.0, 46.0, 23.0, 11.0, 17.0
+    body = cq.Workplane("YZ").workplane(offset=-L / 2.0).circle(R).extrude(L)
+    boss = cq.Workplane("XY").circle(R).extrude(boss_top)
+    body = body.union(boss)
+    axial = cq.Workplane("YZ").workplane(offset=-L / 2.0 - 5.0).circle(r_axial).extrude(L + 10.0)
+    body = body.cut(axial)
+    vert = cq.Workplane("XY").workplane(offset=-R - 5.0).circle(r_vert).extrude(boss_top + R + 10.0)
+    body = body.cut(vert)
+    sq = cq.Workplane("XY").rect(2.0 * sq_half, 2.0 * sq_half).extrude(boss_top + 5.0)
+    return body.cut(sq)
+'''
+    path = tmp_path / "tangent.step"
+    response = run_sandbox(SandboxRequest(code=code, include_mesh=True, export_step_path=path))
+
+    assert response.status is SolveStatus.SOLVED, (response.reason, response.stderr)
+    assert response.mesh and set(response.projections) == {"front", "top", "left", "iso"}
+    report = response.step_report
+    assert report["status"] == "passed" and all(report["checks"].values())
+    assert report["before"]["solid_count"] == report["after"]["solid_count"] == 1
+    assert report["after"]["volume_mm3"] == pytest.approx(response.validation["volume"], rel=1e-3)
+    assert report["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@WINDOWS
 def test_step_failure_keeps_projections(tmp_path):
     path = tmp_path / "incorrect.extension"
     response = run_sandbox(SandboxRequest(code=BOX, views=("front",), export_step_path=path))

@@ -25,14 +25,29 @@ from .construction_planner import METHOD_OPERATIONS, plan_construction
 from .legacy_contracts import VIEW_AXES
 from .polyhedra import solve_polyhedron
 from .surfaces import cone_surface_projection
+from gongtu_v2.viewer.four_view_sheet import left_projectors
 
 _CONE = "cone_surface_projection"
 _POLYHEDRON = "polyhedron_projection"
 _ROUTE = "descriptive_geometry"
 
 
-def _legacy_payload(operation, payload, *, world):
+def _bounded_constraints(payload):
+    """Accept a redundant finite/optional flag alongside actual boundaries."""
     data = dict(payload)
+    for key in ("axis", "bounded_polygon"):
+        value = data.get(key)
+        if value is None or value is False or (
+            key == "bounded_polygon" and value is True and data.get("polygons") and not data.get("planes")
+        ):
+            data.pop(key, None)
+        elif not isinstance(value, (list, tuple)):
+            raise ValueError(f"{key} requires a sequence of points")
+    return data
+
+
+def _legacy_payload(operation, payload, *, world):
+    data = _bounded_constraints(payload)
     if operation == _CONE:
         # The kernel uses a flat cone spec with the apex stored as its origin.
         cone = data.get("cone", {})
@@ -218,6 +233,34 @@ def _solve(operation, payload):
     return point_line_plane.solve(operation, payload)
 
 
+def _polyhedron_steps(projections, frames):
+    if not all(view in frames and view in projections for view in ("front", "top", "left")):
+        return []
+    if not any(point.role == "answer" for point in projections["left"].points):
+        return []
+    observed = {
+        view: {point.label: frames[view].apply(point.x, point.y)
+               for point in projections[view].points if point.role == "given"}
+        for view in ("front", "top")
+    }
+    targets = [(frames["left"].apply(p.x, p.y), observed["front"][p.label], observed["top"][p.label])
+               for p in projections["left"].points
+               if p.label in observed["front"] and p.label in observed["top"]]
+    if not targets:
+        return []
+    ox, oy = frames["left"].origin
+    labels = {"height": "高平齐", "width": "宽相等"}
+    segments = [(labels[kind], points) for left, front, top in targets
+                for kind, points in left_projectors(front, top, left, (left[0], top[1]))]
+    far_left, _, far_top = max(targets, key=lambda item: item[0][0])
+    segments.insert(0, ("45°", [(ox, oy), (far_left[0], far_top[1])]))
+    return [{"id": "polyhedron.projectors", "title": "45° 转移宽度与高平齐",
+             "entities": [{"kind": "polyline", "role": "construction", "view": "paper",
+                           "coord_frame": "problem_px", "label": label, "coordinates": points,
+                           "line_type": "center" if label == "45°" else "visible"}
+                          for label, points in segments if points[0] != points[-1]]}]
+
+
 def solve_descriptive(
     operation: str,
     payload: dict[str, Any],
@@ -242,10 +285,25 @@ def solve_descriptive(
     try:
         data = _legacy_payload(operation, payload, world=input_frame == "world")
         outcome = _solve(operation, data)
+        given = {}
+        if operation == _POLYHEDRON and outcome["candidates"]:
+            given_views = [view for view in data.get("given_views", [])
+                           if view not in outcome["candidates"][0]["projections"]]
+            if given_views:
+                stock = {key: data[key] for key in ("vertices", "faces")}
+                known = solve_polyhedron({**stock, "target_views": given_views})
+                if not known["candidates"]:
+                    raise ValueError(known["reason"])
+                given = known["candidates"][0]["projections"]
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
         return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason=str(exc))
 
     frames = dict(render_frames or {})
+    if scale := outcome.get("calibration", {}).get("engineering_x_per_observed_x"):
+        for view in ("front", "top"):
+            if view in frames:
+                frame = frames[view]
+                frames[view] = frame.model_copy(update={"scale_x": frame.scale_x / scale})
     plans = ()
     if provenance is not None and operation in METHOD_OPERATIONS:
         plans = plan_construction(operation, data, outcome, _legacy_render_frames(frames), provenance)
@@ -270,6 +328,13 @@ def solve_descriptive(
         candidate_ids = []
         for raw in geometry["candidates"]:
             projections = {view: _world_projection(view, projection) for view, projection in raw["projections"].items()}
+            for view, projection in given.items():
+                projections[view] = known = _world_projection(view, projection)
+                for entity in (*known.points, *known.lines, *known.curves):
+                    entity.role = "given"
+            candidate_steps = steps
+            if given and (projectors := _polyhedron_steps(projections, frames)):
+                candidate_steps = projectors
             candidate_id = f"cand-{len(candidates) + 1}"
             candidate_ids.append(candidate_id)
             candidates.append(SolveCandidate(
@@ -279,7 +344,7 @@ def solve_descriptive(
                 object_projections=_cone_objects(projections, raw) if operation == _CONE else {},
                 render_frames=frames,
                 text_answers={slot: [answer] for slot, answer in raw.get("text", {}).items()},
-                steps=steps,
+                steps=candidate_steps,
                 traces=traces,
                 source_mode=payload.get("source_mode", "proportional"),
                 assumptions=geometry.get("modeling_assumptions", []),

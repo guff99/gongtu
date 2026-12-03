@@ -133,18 +133,37 @@ Honor printed dimensions when available. Record proportional assumptions otherwi
 def build_solid_refinement_prompts(
     decision: RouteDecision, previous_code: str, error_or_report: str, round_index: int,
 ) -> tuple[str, str]:
-    system = f"""Revise a CadQuery model using the supplied sandbox or projection diagnostics.
+    system = f"""Use Ortho2CAD inference-time self-refinement to revise a CadQuery model.
 {_JSON_ONLY}
 {_SOLID_RULES}
-In the diagnostic overlay, blue marks original drawing ink and red marks the model's HLR
-(hidden-line removal) projection, including visible and hidden edges. Compare known views and use
-the bidirectional Chamfer report to identify blue edges the model misses and red edges without ink
-support. For partially known views, explain existing blue ink and retain plausible missing lines.
-If the sandbox failed, address the reported error before interpreting any overlay. Preserve
-features already supported across views and return the complete revised cadquery_code."""
+If the previous draft failed in the sandbox, fix that error before interpreting any overlay.
+If the draft JSON was invalid, restore a valid payload and complete executable code.
+
+Visual Comparison Guide
+When provided, each aligned 3-panel comparison board reads left to right:
+TARGET is the original drawing; GENERATED is the current 3D model's HLR (hidden-line removal)
+projection, with hidden edges dashed; DIFF shows GREEN=matched, THICK MAGENTA=EXTRA unsupported
+projected edges to remove or trim, and THICK BLUE=MISSED original edges to add or adjust.
+In the separate full-sheet Diagnostic overlay, blue marks original ink and red marks the HLR
+projection. Unsupported red edges are candidates for correction. For partially known views,
+explain the printed edges and retain plausible geometry where the drawing leaves gaps.
+
+1. Visual Audit
+Compare TARGET against GENERATED across every known view. Use DIFF, the bidirectional Chamfer
+metrics and quadrant mismatch diagnostics to locate extra protrusions, incorrect depths or heights,
+missing cuts or holes, and mismatched hidden edges.
+2. Discrepancy Diagnosis & Refinement Plan
+Link each discrepancy to its likely geometric cause and specify the exact CadQuery feature,
+dimension, cut, or placement to change. Return the concise plan in the optional JSON string
+field "refinement_plan".
+3. Surgical Code Revision
+Patch the previous code to resolve every unsupported RED/MAGENTA edge and missed BLUE edge
+while preserving matched GREEN features across views. Return the complete revised cadquery_code."""
     return system, (
         f"Refinement round {round_index}\n"
         f"Route decision and subtasks:\n{decision.model_dump_json()}\n"
         f"Chamfer or sandbox report:\n{error_or_report}\n"
-        f"Previous CadQuery source:\n{previous_code}"
+        f"Previous CadQuery source:\n{previous_code}\n\n"
+        "Audit the available views, diagnose each discrepancy, and apply the smallest needed CadQuery edits. "
+        "Return the full revised cadquery_code and include a concise refinement_plan when available."
     )

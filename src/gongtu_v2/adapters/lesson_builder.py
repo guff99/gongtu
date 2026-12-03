@@ -12,11 +12,61 @@ from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
-from gongtu_v2.contracts import OrthoViewName, SolveResult
+from gongtu_v2.contracts import OrthoViewName, SolveResult, SolveStatus
 from gongtu_v2.viewer import four_view_sheet, interactive_lesson, mesh_export
 
 _ORTHO_VIEWS = ("front", "top", "left")
 _LABELS = {"front": "主视图", "top": "俯视图", "left": "左视图", "iso": "轴测图", "guide": "辅助投影"}
+_UNVERIFIED_STATUSES = {
+    SolveStatus.PARTIAL,
+    SolveStatus.VERIFICATION_FAILED,
+    SolveStatus.CALIBRATION_CONFLICT,
+    SolveStatus.BLOCKED_SCALE,
+}
+_VERIFIED_STATUSES = {SolveStatus.SOLVED, SolveStatus.CANDIDATE_CONSISTENT}
+
+
+def _verification_subtitle_and_note(result: SolveResult, subtitle: str) -> tuple[str, str]:
+    """Attach an explicit verification status banner to subtitle and detail note."""
+    status = result.status
+    parts: list[str] = []
+    if status == SolveStatus.EXPORT_FAILED:
+        prefix = f"⚠️ 导出失败（状态: {status.value}）"
+        banner = f"{prefix}｜{result.reason}" if result.reason else prefix
+        final_subtitle = f"{banner}\n{subtitle}" if subtitle else banner
+        parts.append(f"导出结论：失败（status={status.value}）。")
+    elif status in _UNVERIFIED_STATUSES:
+        prefix = f"⚠️ 几何核验未通过（状态: {status.value}）— 结果仅供参考，请核对诊断叠图"
+        banner = f"{prefix}｜{result.reason}" if result.reason else prefix
+        final_subtitle = f"{banner}\n{subtitle}" if subtitle else banner
+        parts.append(f"核验结论：未通过（status={status.value}）。")
+    elif status in _VERIFIED_STATUSES:
+        prefix = "✅ 已通过几何核验"
+        final_subtitle = f"{prefix}｜{subtitle}" if subtitle else prefix
+        parts.append(f"核验结论：通过（status={status.value}）。")
+    elif status == SolveStatus.AMBIGUOUS:
+        prefix = "ℹ️ 多解分支（存在多个满足约束的有效解）"
+        final_subtitle = f"{prefix}｜{subtitle}" if subtitle else prefix
+        parts.append(f"核验结论：多解（status={status.value}）。")
+    else:
+        final_subtitle = subtitle
+
+    if result.reason:
+        parts.append(f"摘要：{result.reason}")
+    chamfer = result.validation.get("chamfer")
+    if isinstance(chamfer, dict):
+        per_view = chamfer.get("per_view") or {}
+        for view_name, metrics in per_view.items():
+            if not isinstance(metrics, dict):
+                continue
+            verdict = "通过" if metrics.get("passed") else "未通过"
+            parts.append(
+                f"视图 {view_name}（{verdict}）：召回 {metrics.get('recall_coverage', 0.0):.1%}，"
+                f"精确 {metrics.get('precision_coverage', 0.0):.1%}，"
+                f"P90 {metrics.get('recall_p90_px', 0.0):.1f}/{metrics.get('precision_p90_px', 0.0):.1f}px"
+                f"（容差 {metrics.get('tau_px', 0.0):.1f}px）"
+            )
+    return final_subtitle, "\n".join(parts)
 
 
 def export_lesson_html(lesson: dict, out_path: Path, *, mode: str = "full") -> Path:
@@ -93,7 +143,7 @@ def _step(stage, title, disclosure, description=""):
             "description": description, "disclosure": disclosure}
 
 
-def _lesson(title, subtitle, scene, views, steps):
+def _lesson(title, subtitle, scene, views, steps, *, note=""):
     steps_by_stage = {step["stage"]: step for step in steps}
     actions = []
     for element in sorted(scene["elements"], key=lambda item: item["stage"]):
@@ -108,8 +158,11 @@ def _lesson(title, subtitle, scene, views, steps):
             "title": step["title"], "description": step["description"],
             "duration_ms": 420 if draw else 160, "hold_ms": 80, "disclosure": step["disclosure"],
         })
-    return {"version": 1, "title": title, "subtitle": subtitle, "scene": scene, "views": views,
-            "steps": steps, "timeline": {"version": 1, "actions": actions}, "initial_stage": 0}
+    lesson = {"version": 1, "title": title, "subtitle": subtitle, "scene": scene, "views": views,
+              "steps": steps, "timeline": {"version": 1, "actions": actions}, "initial_stage": 0}
+    if note:
+        lesson["note"] = note
+    return lesson
 
 
 def _attach_precomputed_step(model, step_path, validation_path):
@@ -129,13 +182,15 @@ def _attach_precomputed_step(model, step_path, validation_path):
 
 def build_solid_lesson(
     result: SolveResult, candidate_index: int = 0, *, title: str = "立体三视图解题演示",
-    subtitle: str = "", given_views: Sequence[OrthoViewName] = ("front", "top"),
+    subtitle: str = "", given_views: Sequence[OrthoViewName] | None = None,
     step_path: Path | None = None, step_validation_path: Path | None = None,
-    mesh: dict | None = None,
+    mesh: dict | None = None, include_traces: bool = True,
 ) -> dict:
     """Lay out the candidate's four projections and optionally attach its solid."""
     candidate = result.candidates[candidate_index]
     projections, roles, centers = {}, {}, {}
+    if given_views is None:
+        given_views = result.route_decision.given_views if result.route_decision else ("front", "top")
     partial = set(result.route_decision.partial_known_views) if result.route_decision else set()
     for view in four_view_sheet.VIEWS:
         if view not in candidate.projections:
@@ -153,22 +208,28 @@ def build_solid_lesson(
         projections[view] = {**groups, "bounds": _bounds(points)}
 
     scene = four_view_sheet.compose_four_views(projections, centers=centers, given_views=given_views,
-                                               iso_hidden=True)
+                                               iso_hidden=True, construction=include_traces)
     view_points = defaultdict(list)
+    visible_stage = 2 if include_traces else 1
+    hidden_stage = visible_stage + 1
     for element in scene["elements"]:
         view = element["id"].split("-", 1)[0]
         role = roles[element["id"]]
         given = role in {"given", "context"} or (view in given_views and view not in partial)
         element.update(view=view, layer="given" if given else "solution",
-                       stage=0 if given else 2 if element["line_type"] == "hidden" else 1)
+                       stage=0 if given else hidden_stage if element["line_type"] == "hidden" else visible_stage)
         view_points[view].extend(element["points"])
     views = {view: {"label": _LABELS[view], "bounds": _view_bounds(points, minimum=0)}
              for view, points in view_points.items()}
     steps = [_step(0, "已知视图", "given")]
-    for stage, label in ((1, "绘制轮廓和可见棱线"), (2, "补绘隐藏虚线")):
+    if include_traces:
+        four_view_sheet.add_orthographic_construction_traces(scene)
+        steps.append(_step(1, "绘制作图辅助线（长对正/高平齐/宽相等）", "construction"))
+    for stage, label in ((visible_stage, "绘制轮廓和可见棱线"), (hidden_stage, "补绘隐藏虚线")):
         if any(element["stage"] == stage for element in scene["elements"]):
             steps.append(_step(stage, label, "solution"))
-    lesson = _lesson(title, subtitle, scene, views, steps)
+    final_subtitle, note = _verification_subtitle_and_note(result, subtitle)
+    lesson = _lesson(title, final_subtitle, scene, views, steps, note=note)
     if mesh is not None:
         model = deepcopy(mesh)
         model.setdefault("source_mode", candidate.source_mode)
@@ -324,7 +385,8 @@ def build_descriptive_lesson(
             group = entity.get("auxiliary_plane", "auxiliary") if view == "auxiliary" else view
             element = _step_element(entity)
             role = element.pop("role")
-            given = role in {"known", "given", "context"} and view in _ORTHO_VIEWS
+            known_axis = role == "axis" and step.get("id") == "tr.known"
+            given = (role in {"known", "given", "context"} or known_axis) and view in _ORTHO_VIEWS
             solution = role in {"answer", "solution"}
             layer = "given" if given else "solution" if solution else "transfer" if role == "transfer" else "construction"
             element.update(layer=layer, stage=0 if given else final_stage if solution else stage)
@@ -332,20 +394,35 @@ def build_descriptive_lesson(
                 element["already_px"] = True
             groups[group].append(element)
     decision = result.route_decision
-    given_views = set(decision.given_views) - set(decision.partial_known_views) if decision else set()
+    given_views = set()
+    active_views = set(_ORTHO_VIEWS)
+    if decision is not None:
+        given_views = set(decision.given_views) - set(decision.partial_known_views)
+        active_views = set(decision.given_views) | set(decision.target_views) | set(decision.partial_known_views) | groups.keys()
+    elif "left" not in groups:
+        left = candidate.render_frames.get("left")
+        front = candidate.render_frames.get("front")
+        if left is not None and front is not None and left.origin == front.origin:
+            active_views.discard("left")
     for view in _ORTHO_VIEWS:
         projection = candidate.projections.get(view)
-        if projection is None:
+        if view not in active_views or projection is None:
             continue
         for element in _projection_elements(projection):
             role = element.pop("role")
-            given = view in given_views or role in {"given", "context"}
+            if role in {"answer", "solution"}:
+                given = False
+            elif role in {"given", "context"}:
+                given = True
+            else:
+                given = view in given_views
             element.update(layer="given" if given else "solution", stage=0 if given else final_stage)
             groups[view].append(element)
     if any(element["stage"] == final_stage for elements in groups.values() for element in elements):
         steps.append(_step(final_stage, "绘制答案", "solution"))
     scene, views = _descriptive_sheet(groups, candidate.render_frames, title)
-    lesson = _lesson(title, subtitle, scene, views, steps)
+    final_subtitle, note = _verification_subtitle_and_note(result, subtitle)
+    lesson = _lesson(title, final_subtitle, scene, views, steps, note=note)
     interactive_lesson.validate_lesson(lesson)
     return lesson
 

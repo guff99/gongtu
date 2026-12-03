@@ -24,7 +24,12 @@ from gongtu_v2.llm.prompts import build_solid_draft_prompts, build_solid_refinem
 from gongtu_v2.vision.view_regions import LoadedViewLayout
 
 from .sandbox import SandboxRequest, SandboxResponse, run_sandbox
-from .verifier import VerificationReport, mark_context_edges, verify_projections
+from .verifier import (
+    VerificationReport,
+    mark_context_edges,
+    render_view_highlight_overlays,
+    verify_projections,
+)
 
 
 class SolidDraftPayload(BaseModel):
@@ -33,6 +38,7 @@ class SolidDraftPayload(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
     symmetry_axis_y0: bool = False
     feature_summary: str = ""
+    refinement_plan: str = ""
 
     @model_validator(mode="after")
     def _normalize_assumptions(self) -> "SolidDraftPayload":
@@ -140,7 +146,7 @@ def solve_solid_problem(
     best: _VerifiedAttempt | None = None
     previous_code = ""
     feedback = ""
-    overlay: bytes | None = None
+    overlay_images: list[tuple[str, bytes]] = []
     last_status = SolveStatus.INVALID_INPUT
 
     for round_index in range(max_rounds + 1):
@@ -151,16 +157,14 @@ def solve_solid_problem(
         else:
             stage = f"solid_refine_{round_index}"
             system, user = build_solid_refinement_prompts(decision, previous_code, feedback, round_index)
-            images = draft_images[1:]
-            if overlay is not None:
-                images.append(("Diagnostic overlay: blue original ink, red HLR projection", overlay))
+            images = list(overlay_images) if overlay_images else list(draft_images[1:])
 
         llm_response = client.call_vision_json(
             stage=stage, tier="strong", system_prompt=system, user_text=user, images=images,
         )
         record = llm_response.record
         records.append(record)
-        overlay = None
+        overlay_images = []
         entry = {"round": round_index, "stage": stage}
         history.append(entry)
         try:
@@ -179,6 +183,8 @@ def solve_solid_problem(
             continue
 
         previous_code = draft.cadquery_code
+        if draft.refinement_plan:
+            entry["refinement_plan"] = draft.refinement_plan
         request = SandboxRequest(
             code=previous_code, source_mode=draft.source_mode, assumptions=draft.assumptions,
             views=("front", "top", "left", "iso"), curve_deflection=curve_deflection,
@@ -192,9 +198,22 @@ def solve_solid_problem(
             continue
 
         overlay_path = output / f"overlay_round_{round_index}.png" if output is not None else None
-        report, overlay = _verify_attempt(
+        report, full_overlay = _verify_attempt(
             response, draft, loaded, known_views, decision, overlay_path, round_index < max_rounds,
         )
+        if round_index < max_rounds and not report.passed:
+            overlay_images = render_view_highlight_overlays(
+                loaded, response.projections, report.render_frames, report.per_view,
+                known_views, decision.partial_known_views,
+                save_dir=output, round_index=round_index,
+            )
+            if output is not None:
+                entry["comparison_paths"] = [
+                    str(output / f"comparison_round_{round_index}_{view}.png")
+                    for view in known_views if view in report.render_frames and view in report.per_view
+                ]
+            if full_overlay is not None:
+                overlay_images.append(("Diagnostic overlay: blue original ink, red HLR projection", full_overlay))
         artifacts.debug_overlays.extend(report.overlay_paths)
         entry.update(
             status=(SolveStatus.CANDIDATE_CONSISTENT if report.passed else SolveStatus.VERIFICATION_FAILED).value,

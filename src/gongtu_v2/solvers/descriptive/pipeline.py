@@ -1,9 +1,11 @@
 """Route 1 from observed pixels to deterministic first-angle constructions."""
 
 import json
-from math import dist
+from math import dist, isfinite
+from statistics import fmean, median
 from typing import Any, Literal
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from gongtu_v2.contracts import (
@@ -17,9 +19,9 @@ from gongtu_v2.vision.anchor_snap import (
     RawAnchor, SnappedAnchor, adjust_orthographic_anchors, snap_anchor,
 )
 from gongtu_v2.vision.preprocess import apply_grid
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu_v2.vision.view_regions import LoadedViewLayout, _detect_miter_lines_45
 
-from .bridge import solve_descriptive
+from .bridge import _bounded_constraints, solve_descriptive
 
 
 class DescriptiveExtraction(BaseModel):
@@ -47,7 +49,9 @@ def _frame_datums(layout: ProblemViewLayout) -> tuple[float, MiterLine45]:
     front, top, left = (boxes.get(view) for view in ("front", "top", "left"))
     x0 = float(front.x) if front else 0.0
     y_ox = (front.y + front.h + top.y) / 2.0 if front and top else 0.0
-    x_oz = (front.x + front.w + left.x) / 2.0 if front and left else x0
+    x_oz = (front.x + front.w + left.x) / 2.0 if front and left else (
+        max(box.x + box.w for box in (front, top) if box) + .06 * layout.width if front or top else x0
+    )
     if evidence.vertical_guides_x:
         x_oz = float(min(evidence.vertical_guides_x, key=lambda x: abs(x - x_oz)))
     if evidence.horizontal_guides_y:
@@ -126,6 +130,106 @@ def _observations(anchors: list[SnappedAnchor], frames: dict[str, RenderFrame]):
     return groups
 
 
+def _merge_observations(anchors, *, by_object, tolerance):
+    groups = {}
+    for anchor in anchors:
+        key = (anchor.object_id if by_object else None, anchor.label, anchor.view)
+        previous = groups.get(key)
+        if previous and previous.status == anchor.status == "snapped" and (
+            dist(previous.snapped_px, anchor.snapped_px) > tolerance
+            or previous.hidden_bracket != anchor.hidden_bracket
+        ):
+            raise ValueError(f"Conflicting {anchor.view} observations for {anchor.label!r}")
+        if previous is None or (anchor.status != "snapped", anchor.snap_delta_px) < (
+            previous.status != "snapped", previous.snap_delta_px
+        ):
+            groups[key] = anchor
+    return [a if by_object else a.model_copy(update={"object_id": None}) for a in groups.values()]
+
+
+def _observation_panels(extraction, layout, decision):
+    """Separate repeated front/top drawings when the page locates each method."""
+    if extraction.operation not in ("equilateral_in_plane", "point_plane_distance"):
+        return [(extraction, layout)]
+    methods = list(dict.fromkeys(extraction.constraints.get("methods") or (
+        [extraction.constraints["method"]] if "method" in extraction.constraints
+        else [task.method for task in decision.subtask_specs if task.method]
+    )))
+    regions = {view: sorted((r for r in layout.view_regions if r.view == view and r.box),
+                            key=lambda r: r.box.y) for view in ("front", "top")}
+    if len(methods) < 2 or any(len(items) != len(methods) for items in regions.values()):
+        return [(extraction, layout)]
+    if any(anchor.view not in regions for anchor in extraction.anchors):
+        return [(extraction, layout)]
+    panels = [[] for _ in methods]
+    for anchor in extraction.anchors:
+        y = anchor.approx_px[1]
+        index = min(range(len(methods)), key=lambda i: abs(
+            y - regions[anchor.view][i].box.y - regions[anchor.view][i].box.h / 2))
+        panels[index].append(anchor)
+    if any({a.view for a in panel} != set(regions) for panel in panels):
+        return [(extraction, layout)]
+    result = []
+    for index, (method, panel) in enumerate(zip(methods, panels)):
+        front, top = (regions[view][index] for view in regions)
+        midpoint = (front.box.y + front.box.h + top.box.y) / 2
+        evidence = layout.layout_evidence
+        horizontal = sorted((y for y in evidence.horizontal_guides_y
+                             if abs(y - midpoint) <= .25 * min(front.box.h, top.box.h)),
+                            key=lambda y: abs(y - midpoint))[:1]
+        panel_layout = layout.model_copy(update={
+            "view_regions": [front, top],
+            "layout_evidence": evidence.model_copy(update={"horizontal_guides_y": horizontal}),
+        })
+        result.append((extraction.model_copy(update={
+            "anchors": panel, "constraints": {**extraction.constraints, "methods": [method]},
+        }), panel_layout))
+    return result
+
+
+def _top_translation(anchors, tolerance):
+    front = {(a.object_id, a.label): a.snapped_px[0]
+             for a in anchors if a.view == "front" and a.status == "snapped"}
+    top = {(a.object_id, a.label): a.snapped_px[0]
+           for a in anchors if a.view == "top" and a.status == "snapped"}
+    shifts = [x - front[key] for key, x in top.items() if key in front]
+    if len(shifts) >= 3 and max(shifts) - min(shifts) <= min(6, tolerance / 2):
+        shift = fmean(shifts)
+        if abs(shift) > tolerance:
+            return shift
+    return 0.0
+
+
+def _transfer_datum(extraction, layout, loaded, anchors, fallback):
+    evidence = layout.layout_evidence
+    if evidence.miter_lines_45 or evidence.vertical_guides_x:
+        return fallback
+    if extraction.operation == "cone_surface_projection":
+        # With no printed fold lines, the same fitted circle/axis center
+        # establishes the relative depth origin of the separated views.
+        cone = extraction.constraints.get("cone", {})
+        label = cone["axis"][1] if cone.get("axis") else cone.get("base_center")
+        centers = {a.view: a for a in anchors if a.label == label and a.status == "snapped"}
+        if "top" in centers and "left" in centers and centers["left"].fitted_radius_px is not None:
+            x = centers["left"].snapped_px[0] - (centers["top"].snapped_px[1] - fallback.y_ox)
+            return MiterLine45(x_oz=x, y_ox=fallback.y_ox, slope=1,
+                               p1=(x, fallback.y_ox), p2=(x + 1, fallback.y_ox + 1))
+    if extraction.operation == "polyhedron_projection" and evidence.horizontal_guides_y:
+        # Recover a printed axis that was too short for the page guide detector.
+        y = round(fallback.y_ox)
+        right = max((r.box.x + r.box.w for r in layout.view_regions
+                     if r.box and r.view in ("front", "top")), default=0)
+        band = max(24, round(layout.height * .06))
+        if 0 <= y - band and y + band < layout.height and right + 1 < layout.width:
+            upper, lower = loaded.foreground_mask[y - band:y, right:], loaded.foreground_mask[y:y + band, right:]
+            support = np.minimum(np.count_nonzero(upper, axis=0), np.count_nonzero(lower, axis=0))
+            for index in sorted(np.flatnonzero(support > .8 * band), key=lambda i: (-support[i], i)):
+                found = _detect_miter_lines_45(loaded.gray, [y], [int(right + index)])
+                if found:
+                    return found[0]
+    return fallback
+
+
 def _named_projections(groups):
     projections = {}
     for (_, label), views in groups.items():
@@ -135,7 +239,20 @@ def _named_projections(groups):
     return projections
 
 
-def _cone_payload(data, groups):
+def _continuous_ink(positions, mask):
+    if mask is None:
+        return False
+    for start, end in zip(positions, positions[1:]):
+        count = max(8, round(dist(start, end)))
+        # Sample the middle of each segment, away from labels and junctions.
+        samples = np.rint(np.linspace(start, end, count)[count // 10:count - count // 10]).astype(int)
+        hits = [np.any(mask[max(y - 2, 0):y + 3, max(x - 2, 0):x + 3]) for x, y in samples]
+        if np.mean(hits) < .94:
+            return False
+    return len(positions) > 1
+
+
+def _cone_payload(data, groups, tolerance, mask):
     cone = data.get("cone", {})
     references = set()
 
@@ -170,16 +287,34 @@ def _cone_payload(data, groups):
     if length is None:
         length = base[0] - origin[0]
     radius = cone.get("radius", data.get("radius"))
-    if "rim" in cone:
-        rim = feature(cone["rim"])
-        if radius is None:
-            _, position = rim["left"]
-            radius = dist(position, (-origin[1], origin[2]))
     if radius is None:
         radius = next((a.fitted_radius_px for a, _ in base_views.values()
                        if a.fitted_radius_px is not None), None)
+    if "rim" in cone:
+        rim = feature(cone["rim"])
+        if radius is None:
+            view = next(view for view in ("left", "front", "top") if view in rim)
+            _, position = rim[view]
+            radius = {"left": lambda: dist(position, (-origin[1], origin[2])),
+                      "front": lambda: abs(position[1] - origin[2]),
+                      "top": lambda: abs(position[1] - origin[1])}[view]()
     if radius is None:
         raise ValueError("Cone requires an observed radius, rim point, or fitted base circle")
+    length, radius = float(length), float(radius)
+    if not all(isfinite(value) and value > 0 for value in (length, radius)):
+        raise ValueError("Cone length and radius must be finite and positive")
+
+    axis_objects = {obj for obj, _ in references if obj is not None}
+
+    def inside_profile(position, view):
+        if view == "left":
+            return position
+        axis = origin[2 if view == "front" else 1]
+        x, transverse = position
+        x_bound = min(max(x, origin[0]), origin[0] + length)
+        span = radius * (x_bound - origin[0]) / length
+        bounded = (x_bound, min(max(transverse, axis - span), axis + span))
+        return bounded if dist(bounded, position) <= min(4, tolerance) else position
 
     polylines = []
     for spec in data.get("polylines", []):
@@ -188,20 +323,22 @@ def _cone_payload(data, groups):
         keys = [(name, label) for label in spec["points"]]
         observations = [groups[key][view] for key in keys]
         references.update(keys)
-        item = {"name": name, "view": view, "points": [uv for _, uv in observations]}
+        item = {"name": name, "view": view, "points": [inside_profile(uv, view) for _, uv in observations]}
         if "front_branch" in spec:
             item["front_branch"] = spec["front_branch"]
         elif any(anchor.hidden_bracket for anchor, _ in observations):
             item["front_branch"] = -1
+        elif _continuous_ink([anchor.snapped_px for anchor, _ in observations], mask):
+            item["front_branch"] = 1
         polylines.append(item)
 
     points = []
     for (object_id, label), views in groups.items():
-        if (object_id, label) in references:
+        if (object_id, label) in references or (object_id in axis_objects and len(views) > 1):
             continue
         view = next(view for view in ("front", "top", "left") if view in views)
         anchor, position = views[view]
-        points.append({"name": object_id or label, "view": view, "position": position,
+        points.append({"name": object_id or label, "view": view, "position": inside_profile(position, view),
                        "visible": not anchor.hidden_bracket})
     return {**data, "origin": origin, "length": length, "radius": radius,
             "points": points, "polylines": polylines}
@@ -217,38 +354,71 @@ def _plane_equation(spec, projections):
     return {"normal": normal, "offset": -(nu * a[0] + nv * a[1])}
 
 
-def _assemble_payload(extraction, anchors, frames, decision):
+def _fit_observed_plane(vertices, tolerance):
+    if len(vertices) <= 3:
+        return vertices
+    coordinates = np.asarray(vertices)
+    center = coordinates.mean(axis=0)
+    _, _, basis = np.linalg.svd(coordinates - center)
+    normal = basis[-1]
+    offsets = (coordinates - center) @ normal
+    if max(abs(offsets)) > tolerance:
+        raise ValueError("Observed face is not coplanar within pixel uncertainty")
+    return (coordinates - offsets[:, None] * normal).tolist()
+
+
+def _align_near_levels(points, tolerance):
+    coordinates = np.asarray(list(points.values())).copy()
+    for values in coordinates.T:
+        order = sorted(range(len(values)), key=values.__getitem__)
+        group = []
+        for index in order:
+            if group and values[index] - values[group[0]] > tolerance:
+                values[group] = fmean(values[group])
+                group.clear()
+            group.append(index)
+        if group:
+            values[group] = fmean(values[group])
+    return dict(zip(points, coordinates.tolist()))
+
+
+def _assemble_payload(extraction, anchors, frames, decision, tolerance=12.0, mask=None):
     operation = extraction.operation
-    data = {**extraction.constraints, "source_mode": extraction.source_mode}
+    data = _bounded_constraints({**extraction.constraints, "source_mode": extraction.source_mode})
     groups = _observations(anchors, frames)
     if operation == "cone_surface_projection":
-        return _cone_payload(data, groups)
+        return _cone_payload(data, groups, tolerance, mask)
 
     projections = _named_projections(groups)
     points = {name: recover_world_point(views) for name, views in projections.items() if len(views) > 1}
 
     if operation == "polyhedron_projection":
-        data["vertices"] = points
+        data["vertices"] = _align_near_levels(points, min(2, tolerance / 4)) if points else points
         data["classify"] = [*data.get("classify", []), *(
             {"id": item["id"], "type": kind, "vertices": item["vertices"]}
             for kind in ("plane", "line") for item in data.get(f"classify_{kind}s", [])
         )]
         if decision.target_views:
             data.setdefault("target_views", decision.target_views)
+        data.setdefault("given_views", [view for view in ("front", "top", "left")
+                                        if points and all(view in projections[name] for name in points)])
         return data
 
     for key in ("axis", "bounded_polygon"):
         if key in data:
             data[key] = [points[label] if isinstance(label, str) else label for label in data[key]]
     if "polygons" in data:
-        data["polygons"] = [[points[label] for label in polygon] for polygon in data["polygons"]]
+        data["polygons"] = [_fit_observed_plane([points[label] for label in polygon], min(4, tolerance))
+                            for polygon in data["polygons"]]
     if "planes" in data:
         data["planes"] = [_plane_equation(spec, projections) for spec in data["planes"]]
 
     if operation == "coplanar_completion":
-        names = data.get("plane_points", points)
-        data["anchors"] = {name: points[name] for name in names}
+        names = list(data.get("plane_points", points))
+        fitted = _fit_observed_plane([points[name] for name in names], min(4, tolerance))
+        data["anchors"] = dict(zip(names, fitted))
         data["projections"] = {name: views for name, views in projections.items() if name not in data["anchors"]}
+        data.setdefault("tolerance", min(4, tolerance))
         if not data["projections"]:
             raise ValueError("Coplanar completion requires projected points outside plane_points")
 
@@ -269,15 +439,110 @@ def _assemble_payload(extraction, anchors, frames, decision):
         if methods:
             data.setdefault("methods", methods)
     if operation == "equal_length_intersecting_lines":
+        a, b = (list(points[label]) for label in ("A", "B"))
+        if abs(a[2] - b[2]) > tolerance:
+            raise ValueError("AB observations conflict with the stated horizontal line")
+        a[2] = b[2] = (a[2] + b[2]) / 2
+        points.update(A=a, B=b)
+        x_values = [uv[0] for label in ("C", "D") for view, uv in projections.get(label, {}).items()
+                    if view in ("front", "top")]
+        if x_values:
+            if max(x_values) - min(x_values) > tolerance:
+                raise ValueError("CD observations conflict with the stated profile line")
+            data.setdefault("cd_x", median(x_values))
+        if all(label in points for label in "ABCD"):
+            c, d = (list(points[label]) for label in ("C", "D"))
+            c[0] = d[0] = data["cd_x"]
+            data.setdefault("observed_points", {"A": a, "B": b, "C": c, "D": d})
+            data.setdefault("observation_tolerance", tolerance)
         for label, view, index, key in (
             ("C", "front", 0, "cd_x"), ("C", "front", 1, "c_z"), ("D", "top", 1, "d_y"),
             ("C", "top", 1, "c_y"), ("D", "front", 1, "d_z"),
         ):
             if view in projections.get(label, {}):
                 data.setdefault(key, projections[label][view][index])
-        if "top" in projections.get("D", {}):
-            data.setdefault("cd_x", projections["D"]["top"][0])
     return data
+
+
+def _solve_panel(extraction, layout, loaded, decision, max_conflict_px, provenance):
+    x0, miter = _frame_datums(layout)
+    snapped = []
+    for anchor in extraction.anchors:
+        boxes = layout.layout_evidence.text_boxes
+        hit = snap_anchor(loaded.clean_binary_mask, anchor, text_boxes=boxes)
+        if hit.status == "unconfirmed" and anchor.kind == "isolated_point" and loaded.foreground_mask.size:
+            # Text cleanup can strip a tiny dot together with its letter.
+            hit = snap_anchor(loaded.foreground_mask, anchor, text_boxes=boxes)
+        snapped.append(hit)
+    unconfirmed = [a.id for a in snapped if a.status == "unconfirmed"]
+    validation = {"snap_summary": {
+        "total": len(snapped), "snapped": len(snapped) - len(unconfirmed),
+        "unconfirmed": len(unconfirmed), "unconfirmed_ids": unconfirmed,
+        "max_snap_delta_px": max(a.snap_delta_px for a in snapped),
+    }}
+    status = SolveStatus.INVALID_INPUT
+    try:
+        if extraction.operation == "equal_length_intersecting_lines":
+            snapped = [a for a in snapped if a.feature_kind != "axis_point" or a.label in {"A", "B", "C", "D"}]
+        anchors = _merge_observations(snapped, by_object=extraction.operation == "cone_surface_projection",
+                                      tolerance=max_conflict_px)
+        miter = _transfer_datum(extraction, layout, loaded, anchors, miter)
+        frames = _render_frames(x0, miter)
+        offset = _top_translation(anchors, max_conflict_px)
+        if offset:
+            frames["top"] = make_standard_frame((x0 + offset, miter.y_ox), 1.0)
+        report = adjust_orthographic_anchors(anchors, max_conflict_px=max_conflict_px, miter=miter,
+                                            top_x_offset_px=offset)
+        validation["alignment"] = report.model_dump()
+        validation["alignment"]["top_x_offset_px"] = offset
+        missing = [a.id for a in anchors if a.status == "unconfirmed"]
+        if not report.ok or missing:
+            status = SolveStatus.CALIBRATION_CONFLICT
+            raise ValueError(report.reason or f"Unconfirmed anchors: {', '.join(missing)}")
+        payload = _assemble_payload(extraction, report.adjusted_anchors, frames, decision, max_conflict_px,
+                                    loaded.clean_binary_mask)
+        result = solve_descriptive(extraction.operation, payload, input_frame="world",
+                                   render_frames=frames, provenance=provenance)
+        for candidate in result.candidates:
+            candidate.assumptions = list(dict.fromkeys(candidate.assumptions + extraction.assumptions))
+    except (AttributeError, ValueError, TypeError, KeyError, IndexError, OSError, RuntimeError) as exc:
+        result = SolveResult(status=status, route="descriptive_geometry", reason=str(exc))
+    result.validation.update(validation)
+    return result
+
+
+def _combine_panel_results(results):
+    if len(results) == 1:
+        return results[0]
+    first = results[0]
+    methods, panels, candidates = {}, [], []
+    for result in results:
+        ids = {}
+        for candidate in result.candidates:
+            id_ = f"cand-{len(candidates) + 1}"
+            ids[candidate.id] = id_
+            candidates.append(candidate.model_copy(update={"id": id_}))
+        for method, record in result.validation.get("methods", {}).items():
+            methods[method] = {**record, "candidate_ids": [ids[id_] for id_ in record["candidate_ids"]]}
+        panels.append({"status": result.status.value, "reason": result.reason, **result.validation})
+    states = {result.status for result in results}
+    if len(states) == 1:
+        status = first.status
+    elif states <= {SolveStatus.SOLVED, SolveStatus.AMBIGUOUS}:
+        status = SolveStatus.AMBIGUOUS
+    else:
+        status = SolveStatus.PARTIAL if candidates else first.status
+    summaries = [panel["snap_summary"] for panel in panels]
+    snap_summary = {
+        field: sum(summary[field] for summary in summaries) for field in ("total", "snapped", "unconfirmed")
+    }
+    snap_summary.update(
+        unconfirmed_ids=[id_ for summary in summaries for id_ in summary["unconfirmed_ids"]],
+        max_snap_delta_px=max(summary["max_snap_delta_px"] for summary in summaries),
+    )
+    return SolveResult(status=status, route=first.route, reason="; ".join(dict.fromkeys(
+        result.reason for result in results if result.reason)), candidates=candidates,
+        validation={**first.validation, "methods": methods, "observation_panels": panels, "snap_summary": snap_summary})
 
 
 def solve_descriptive_problem(
@@ -287,9 +552,10 @@ def solve_descriptive_problem(
     """Extract observations once, calibrate the projections, and run the local kernel."""
     layout = loaded.layout
     records: list[LLMCallRecord] = []
-    validation: dict[str, Any] = {}
     result = SolveResult(status=SolveStatus.INVALID_INPUT, route="descriptive_geometry")
     try:
+        if not isfinite(max_conflict_px) or max_conflict_px < 0:
+            raise ValueError("max_conflict_px must be finite and nonnegative")
         system, user = _extraction_prompts(decision, layout)
         grid = apply_grid(image_bytes)
         response = client.call_vision_json(
@@ -310,30 +576,13 @@ def solve_descriptive_problem(
                for x, y in (anchor.approx_px for anchor in extraction.anchors)):
             raise ValueError("Anchor coordinates must be inside the original image")
 
-        x0, miter = _frame_datums(layout)
-        frames = _render_frames(x0, miter)
-        snapped = [snap_anchor(loaded.clean_binary_mask, anchor, text_boxes=layout.layout_evidence.text_boxes)
-                   for anchor in extraction.anchors]
-        unconfirmed = [anchor.id for anchor in snapped if anchor.status == "unconfirmed"]
-        validation["snap_summary"] = {
-            "total": len(snapped), "snapped": len(snapped) - len(unconfirmed),
-            "unconfirmed": len(unconfirmed), "unconfirmed_ids": unconfirmed,
-            "max_snap_delta_px": max(anchor.snap_delta_px for anchor in snapped),
-        }
-        report = adjust_orthographic_anchors(snapped, max_conflict_px=max_conflict_px, miter=miter)
-        validation["alignment"] = report.model_dump()
-        if not report.ok or unconfirmed:
-            result.status = SolveStatus.CALIBRATION_CONFLICT
-            result.reason = report.reason or f"Unconfirmed anchors: {', '.join(unconfirmed)}"
-        else:
-            payload = _assemble_payload(extraction, report.adjusted_anchors, frames, decision)
-            result = solve_descriptive(extraction.operation, payload, input_frame="world",
-                                       render_frames=frames, provenance=provenance)
-            for candidate in result.candidates:
-                candidate.assumptions = list(dict.fromkeys(candidate.assumptions + extraction.assumptions))
+        result = _combine_panel_results([
+            _solve_panel(part, page, loaded, decision, max_conflict_px, provenance)
+            for part, page in _observation_panels(extraction, layout, decision)
+        ])
     except (AttributeError, ValueError, TypeError, KeyError, IndexError, OSError, RuntimeError) as exc:
         result.reason = str(exc)
 
     result.route_decision = decision
-    result.validation.update(validation, llm_calls=[record.model_dump() for record in records])
+    result.validation["llm_calls"] = [record.model_dump() for record in records]
     return result, records

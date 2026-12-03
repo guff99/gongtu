@@ -6,6 +6,7 @@ import re
 import shutil
 
 import cadquery as cq
+from PIL import Image
 import pytest
 
 from gongtu_v2.adapters.grading_adapter import (
@@ -55,7 +56,7 @@ def _assert_timeline(lesson):
 
 def test_descriptive_lesson_layers_timeline_and_method_exports(tmp_path):
     projections = {
-        "front": ViewProjection2D(lines=[Line2D(start=(0, 0), end=(5, 5))]),
+        "front": ViewProjection2D(lines=[Line2D(start=(0, 0), end=(5, 5), role="given")]),
         "top": ViewProjection2D(points=[Point2D(x=2, y=3, visibility="hidden", label="P")]),
     }
     candidate = SolveCandidate(method="comprehensive", projections=projections, steps=[
@@ -91,6 +92,52 @@ def test_descriptive_lesson_layers_timeline_and_method_exports(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("with_decision", [True, False])
+def test_descriptive_two_view_lesson_keeps_answers_in_final_stage(with_decision):
+    frame = RenderFrame(origin=(10, 20), scale_x=1, scale_y=-1)
+    projection = ViewProjection2D(
+        lines=[Line2D(start=(1, 1), end=(4, 3), role="answer")],
+        points=[Point2D(x=4, y=3, label="D", role="answer"),
+                Point2D(x=1, y=1, label="E", role="answer"),
+                Point2D(x=2, y=5, label="C", role="given")],
+    )
+    left = frame.model_copy(update={"origin": (50, 20)}) if with_decision else frame
+    candidate = SolveCandidate(
+        projections=dict.fromkeys(("front", "top", "left"), projection),
+        render_frames={"front": frame, "top": frame, "left": left},
+        steps=[{"id": "tr.known", "entities": [
+            {"kind": "line", "view": "front", "role": "known", "coordinates": [[0, 4], [4, 3]]},
+            {"kind": "line", "view": "front", "role": "axis", "coordinates": [[0, 0], [5, 0]]},
+        ]}],
+    )
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, given_views=["front", "top"],
+                             target_views=["front", "top"]) if with_decision else None
+    result = SolveResult(route="descriptive_geometry", status="solved", candidates=[candidate],
+                         route_decision=decision)
+
+    lesson = build_descriptive_lesson(result)
+    final_stage = len(candidate.steps) + 1
+    assert set(lesson["views"]) == {"front", "top"}
+    assert {element["view"] for element in lesson["scene"]["elements"]} == {"front", "top"}
+    for view in ("front", "top"):
+        elements = [element for element in lesson["scene"]["elements"] if element["view"] == view]
+        given = [element for element in elements if element["stage"] == 0]
+        answers = [element for element in elements if element["stage"] == final_stage]
+        assert len(given) == (4 if view == "front" else 2)
+        assert all(element["layer"] == "given" for element in given)
+        assert len(answers) == 5 and all(element["layer"] == "solution" for element in answers)
+        assert {element.get("text") for element in answers if element["type"] == "text"} == {"D", "E"}
+        assert sum(element["type"] == "polyline" for element in answers) == 1
+    _assert_timeline(lesson)
+
+
+def test_export_failed_lesson_has_warning_with_empty_subtitle():
+    result = SolveResult(route="descriptive_geometry", status="export_failed", candidates=[SolveCandidate()])
+    lesson = build_descriptive_lesson(result)
+    assert lesson["subtitle"].startswith("⚠️ 导出失败")
+    assert "export_failed" in lesson["subtitle"]
+
+
 def test_solid_lesson_embeds_real_mesh_and_roundtripped_step(tmp_path):
     shape = cq.Workplane("XY").circle(6).circle(2).extrude(9).val()
     step = tmp_path / "model.step"
@@ -113,11 +160,18 @@ def test_solid_lesson_embeds_real_mesh_and_roundtripped_step(tmp_path):
         _assert_timeline(lesson)
         assert set(lesson["views"]) == set(projections)
         for view, info in lesson["views"].items():
-            points = [point for e in lesson["scene"]["elements"] if e["view"] == view for point in e["points"]]
+            points = [point for e in lesson["scene"]["elements"] if e.get("view") == view for point in e["points"]]
             xs, ys = zip(*points)
             assert info["bounds"] == pytest.approx([min(xs), min(ys), max(xs)-min(xs), max(ys)-min(ys)])
-        assert {e["stage"] for e in lesson["scene"]["elements"] if e["view"] == "front"} == {0, 1, 2}
-        assert all(e["stage"] == 0 for e in lesson["scene"]["elements"] if e["view"] == "top")
+        traces = {e["id"]: e for e in lesson["scene"]["elements"] if e["layer"] == "construction"}
+        assert {"axis-OX", "axis-OZ", "axis-OY", "miter-45"} <= traces.keys()
+        start, end = traces["miter-45"]["points"]
+        assert end[0] - start[0] == pytest.approx(end[1] - start[1])
+        assert any(key.startswith("project-left-height-") for key in traces)
+        assert any(key.startswith("project-left-width-") for key in traces)
+        assert all(e["stage"] == 1 for e in traces.values())
+        assert {e["stage"] for e in lesson["scene"]["elements"] if e.get("view") == "front"} == {0, 2, 3}
+        assert all(e["stage"] == 0 for e in lesson["scene"]["elements"] if e.get("view") == "top")
         html, payload = _payload(export_lesson_html(lesson, tmp_path / "lesson.html"))
         model = payload["model3d"]
         assert model["triangle_count"] > 0
@@ -128,10 +182,65 @@ def test_solid_lesson_embeds_real_mesh_and_roundtripped_step(tmp_path):
         html, exercise = _payload(export_lesson_html(lesson, tmp_path / "exercise.html", mode="exercise"))
         assert "model3d" not in exercise
         assert "getContext('webgl'" not in html
+    plain = build_solid_lesson(result, include_traces=False)
+    assert all(e["layer"] != "construction" for e in plain["scene"]["elements"])
+    assert {e["stage"] for e in plain["scene"]["elements"] if e["view"] == "front"} == {0, 1, 2}
     step.write_bytes(step.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="exact bytes"):
         build_solid_lesson(result, step_path=step, step_validation_path=validation,
                            mesh=mesh_export.mesh_from_shape(shape))
+
+
+def test_solid_lesson_uses_route_decision_to_construct_the_top_view():
+    projection = ViewProjection2D(lines=[
+        Line2D(start=(0, 0), end=(10, 0), role="answer"),
+        Line2D(start=(10, 0), end=(10, 10), role="answer"),
+        Line2D(start=(10, 10), end=(0, 0), role="answer"),
+    ])
+    decision = RouteDecision(route="solid_orthographic", confidence=1,
+                             given_views=["front", "left"], target_views=["top"])
+    result = SolveResult(route="solid_orthographic", status="candidate_consistent", route_decision=decision,
+                         candidates=[SolveCandidate(projections=dict.fromkeys(
+                             ("front", "top", "left", "iso"), projection))])
+    lesson = build_solid_lesson(result)
+    elements = lesson["scene"]["elements"]
+    assert {e["stage"] for e in elements if e.get("view") == "top"} == {2}
+    width_ray = next(e for e in elements if e["id"].startswith("project-top-width-"))
+    left, elbow, top = width_ray["points"]
+    assert left[0] == elbow[0]
+    assert elbow[1] == top[1]
+
+
+@pytest.mark.parametrize("route, builder", [
+    ("solid_orthographic", build_solid_lesson),
+    ("descriptive_geometry", build_descriptive_lesson),
+])
+@pytest.mark.parametrize("status, passed", [
+    ("partial", False), ("verification_failed", False), ("solved", True), ("candidate_consistent", True),
+])
+def test_lesson_html_includes_geometric_verification_status_and_chamfer(tmp_path, route, builder, status, passed):
+    views = ("front", "top", "left", "iso") if route == "solid_orthographic" else ("front", "top")
+    candidate = SolveCandidate(projections={
+        view: ViewProjection2D(lines=[Line2D(start=(0, 0), end=(3, 5))]) for view in views
+    })
+    result = SolveResult(
+        route=route, status=status, candidates=[candidate],
+        reason="Front edge alignment measured.",
+        validation={"chamfer": {"per_view": {"front": {
+            "passed": passed, "recall_coverage": .975, "precision_coverage": .9 if passed else .685,
+            "recall_p90_px": 1.2, "precision_p90_px": 2.0 if passed else 7.5, "tau_px": 3.0,
+        }}}},
+    )
+
+    lesson = builder(result, subtitle="Example drawing")
+    _, payload = _payload(export_lesson_html(lesson, tmp_path / "lesson.html"))
+    banner = "✅ 已通过几何核验" if passed else "⚠️ 几何核验未通过"
+    assert payload["subtitle"].startswith(banner)
+    assert "Example drawing" in payload["subtitle"]
+    assert result.reason in payload["note"]
+    if not passed:
+        assert result.reason in payload["subtitle"]
+        assert "视图 front（未通过）：召回 97.5%，精确 68.5%，P90 1.2/7.5px（容差 3.0px）" in payload["note"]
 
 
 def test_geometry_transforms_affine_and_preserves_scorer_metadata():
@@ -153,6 +262,121 @@ def test_geometry_transforms_affine_and_preserves_scorer_metadata():
     ]
     assert transformed["render_frame"] == frame.to_grading_dict()
     assert projection.lines[0].start == (1, 2)
+
+
+def _write_benchmark_grading(benchmark, slots):
+    grading = benchmark / "app" / "grading"
+    data = benchmark / "data" / "eval" / "final_exam" / "grading"
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates = [repo_root.parent / "gongtu-agent" / "app" / "grading"]
+    if env_root := os.environ.get("GONGTU_BENCHMARK_ROOT"):
+        candidates.append(Path(env_root) / "app" / "grading")
+    filenames = ("score_task.py", "registration.py")
+    references = next((path for path in candidates if all((path / name).is_file() for name in filenames)), None)
+    if references is None:
+        pytest.skip("Read-only gongtu-agent grading scorer not available on this host")
+    grading.mkdir(parents=True)
+    data.mkdir(parents=True)
+    for name in filenames:
+        shutil.copyfile(references / name, grading / name)
+    (data / "reference_geometry.json").write_text(json.dumps({"subscores": slots}), encoding="utf-8")
+    contract = {"frozen": True, "tolerance": {"values": {"endpoint_px": .1, "point_marker_px": .1}}}
+    (data / "contract.json").write_text(json.dumps(contract), encoding="utf-8")
+
+
+@pytest.fixture
+def registered_line_benchmark(tmp_path):
+    benchmark = tmp_path / "benchmark"
+    slot = {
+        "task_id": "drawing", "subtask_id": "drawing-1", "kind": "geometry", "status": "annotated",
+        "target_projection": "front", "registration": {"mode": "fixed_affine", "matrix_2x3": [1, 0, 0, 0, 1, 0]},
+        "lines": [
+            {"start": [200, 350], "end": [320, 350], "kind": "solid"},
+            {"start": [320, 350], "end": [320, 200], "kind": "dashed"},
+        ],
+    }
+    exam = benchmark / "data" / "eval" / "final_exam"
+    problem = Path(__file__).resolve().parents[2] / "data/eval/blind_18/b10/problem.png"
+    prerequisite = {
+        "task_id": "drawing", "subtask_id": "drawing-pre", "kind": "prerequisite", "status": "annotated",
+        "registration": slot["registration"],
+        "points": [{"x": 323, "y": 298}, {"x": 319.5, "y": 816}],
+    }
+    missing = {**slot, "task_id": "missing", "subtask_id": "missing-1"}
+    _write_benchmark_grading(benchmark, [slot, prerequisite, missing])
+    shutil.copyfile(problem, exam / "problem.png")
+    problem_path = (exam / "problem.png").relative_to(benchmark).as_posix()
+    (exam / "tasks.json").write_text(json.dumps({"tasks": [
+        {"id": task_id, "problem_path": problem_path} for task_id in ("drawing", "missing")
+    ]}), encoding="utf-8")
+    candidate = SolveCandidate(
+        render_frames={"front": RenderFrame(origin=(200, 350), scale_x=2, scale_y=-3)},
+        projections={"front": ViewProjection2D(lines=[
+            Line2D(start=(0, 0), end=(60, 0), kind="solid"),
+            Line2D(start=(60, 0), end=(60, 50), kind="dashed"),
+        ])},
+    )
+    return benchmark, SolveResult(route="solid_orthographic", status="solved", candidates=[candidate])
+
+
+@pytest.mark.parametrize(("mutation", "status", "diagnostic"), [
+    ("exact", "pass", "matched"),
+    ("delete", "wrong", "missing"),
+    ("flip", "wrong", "type_errors"),
+    ("mirror", "wrong", "missing"),
+])
+def test_registered_geometry_is_checked_by_read_only_scorer(registered_line_benchmark, mutation, status, diagnostic):
+    benchmark, result = registered_line_benchmark
+    lines = result.candidates[0].projections["front"].lines
+    if mutation == "delete":
+        lines.pop(0)
+    elif mutation == "flip":
+        lines[0].kind = "dashed"
+    elif mutation == "mirror":
+        for line in lines:
+            line.start = (60 - line.start[0], line.start[1])
+            line.end = (60 - line.end[0], line.end[1])
+    score = evaluate_benchmark_results(benchmark, {"drawing": (result, None)})
+    item = next(item for item in score["scored_47"]["items"] if item["subtask_id"] == "drawing-1")
+    assert item["status"] == status, item
+    assert item["candidates"][0][diagnostic]
+
+
+def test_eval_cli_score_only_uses_saved_result_and_exports_overlay(registered_line_benchmark, tmp_path,
+                                                                  monkeypatch, capsys):
+    from gongtu_v2 import cli, config, orchestrator
+
+    def forbid_inference(*args, **kwargs):
+        pytest.fail("Offline scoring attempted to load config or run inference")
+
+    monkeypatch.setattr(config, "load_config", forbid_inference)
+    for name in ("load_config", "LLMClient", "solve_image"):
+        monkeypatch.setattr(orchestrator, name, forbid_inference)
+    benchmark, result = registered_line_benchmark
+    before = {p.relative_to(benchmark): p.read_bytes() for p in benchmark.rglob("*") if p.is_file()}
+    output = tmp_path / "output"
+    directory = output / "drawing"
+    directory.mkdir(parents=True)
+    solution = directory / "solution.json"
+    saved = result.model_dump_json().encode()
+    solution.write_bytes(saved)
+
+    assert cli.main(["eval", "--benchmark-root", str(benchmark), "--out", str(output),
+                     "--score-only", "--json"]) == 0
+    report = json.loads((output / "eval_report.json").read_text(encoding="utf-8"))
+    assert report == json.loads(capsys.readouterr().out)
+    assert report["tasks"]["drawing"]["items"][0]["status"] == "pass"
+    assert report["prerequisite_1"]["statuses"] == {"pass": 1}
+    assert report["tasks"]["missing"]["items"][0]["status"] == "unanswered"
+    assert solution.read_bytes() == saved
+    assert not (output / "missing" / "solution.json").exists()
+    overlay = directory / "overlay_scored.png"
+    assert Path(report["task_statuses"]["drawing"]["overlay_scored"]) == overlay
+    with Image.open(overlay) as image:
+        assert image.size == (1200, 1100)
+        assert image.getpixel((250, 350))[0] > 200
+        assert image.getpixel((250, 350))[1] < 80
+    assert before == {p.relative_to(benchmark): p.read_bytes() for p in benchmark.rglob("*") if p.is_file()}
 
 
 def test_benchmark_submission_and_read_only_scoring(tmp_path):
@@ -182,26 +406,7 @@ def test_benchmark_submission_and_read_only_scoring(tmp_path):
     slots.extend(slot("q03", n, status="unannotated") for n in range(1, 49 - len(slots)))
 
     benchmark = tmp_path / "benchmark"
-    grading = benchmark / "app" / "grading"
-    data = benchmark / "data" / "eval" / "final_exam" / "grading"
-    grading.mkdir(parents=True)
-    data.mkdir(parents=True)
-    repo_root = Path(__file__).resolve().parents[2]
-    env_bench = Path(os.environ["GONGTU_BENCHMARK_ROOT"]) if os.environ.get("GONGTU_BENCHMARK_ROOT") else None
-    candidates = [
-        *([] if env_bench is None else [env_bench / "app" / "grading"]),
-        repo_root.parent / "gongtu-agent" / "app" / "grading",
-        repo_root / ".codex-tasks" / "ref-m6a",
-    ]
-    references = next((p for p in candidates if (p / "score_task.py").is_file() and (p / "registration.py").is_file()), None)
-    if references is not None:
-        for filename in ("score_task.py", "registration.py"):
-            shutil.copyfile(references / filename, grading / filename)
-    else:
-        pytest.skip("Read-only gongtu-agent grading scorer not available on this host")
-    (data / "reference_geometry.json").write_text(json.dumps({"subscores": slots}), encoding="utf-8")
-    contract = {"frozen": True, "tolerance": {"values": {"endpoint_px": .1, "point_marker_px": .1}}}
-    (data / "contract.json").write_text(json.dumps(contract), encoding="utf-8")
+    _write_benchmark_grading(benchmark, slots)
     before = {p.relative_to(benchmark): p.read_bytes() for p in benchmark.rglob("*") if p.is_file()}
 
     frame = RenderFrame(origin=(10, 20), scale_x=2, scale_y=-3)

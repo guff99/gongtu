@@ -15,10 +15,12 @@ from gongtu_v2.contracts import (
     ViewRegion,
 )
 from gongtu_v2.solvers.solid.verifier import (
+    _strip_centerlines,
     align_known_views,
     derive_missing_view_frames,
     mark_context_edges,
     render_diagnostic_overlay,
+    render_view_highlight_overlays,
     verify_projections,
 )
 from gongtu_v2.vision.view_regions import LoadedViewLayout
@@ -71,6 +73,24 @@ def orthographic_drawings():
         "top": rectangle(-10, -30, 70, 10),
         "left": rectangle(-10, 5, 30, 55),
     }
+
+
+@pytest.mark.parametrize("missing,partial,passed", [(False, False, False), (False, True, True),
+                                                   (True, False, False), (True, True, False)])
+def test_local_contiguous_defect_fails_despite_high_global_chamfer(missing, partial, passed):
+    outline = {"front": rectangle(0, 0, 300, 260)}
+    with_defect = deepcopy(outline)
+    with_defect["front"]["lines"].append(line((60, 75), (95, 100)))
+    observed, predicted = (with_defect, outline) if missing else (outline, with_defect)
+    loaded = loaded_drawings(observed, {"front": frame(60, 345, 1, -1)})
+    report = verify_projections(predicted, loaded, ["front"], ["front"] if partial else [])
+    metrics = report.per_view["front"]
+    assert min(metrics.recall_coverage, metrics.precision_coverage) > .9
+    assert report.passed is passed
+    if not passed:
+        key = "max_missed_span" if missing else "max_extra_span"
+        assert key in report.summary
+        assert getattr(metrics, key + "_px") > 40
 
 
 @pytest.mark.parametrize("width_scale,height_scale,depth_scale", [(2.4, 2.4, 2.4), (2.7, 2.4, 2.5), (2.4, 2., 2.2)])
@@ -239,6 +259,97 @@ def test_diagnostic_overlay_draws_blue_observations_and_dashed_red_projection(mo
     assert tuple(overlay[90, 54]) == (255, 255, 255)
     report = verify_projections(observed, loaded, ["front"], overlay_path=path)
     assert report.passed and report.overlay_paths == [str(path)]
+
+
+@pytest.mark.parametrize("dash_dot", [False, True])
+def test_strip_connected_centerlines_preserves_circular_walls_and_uniform_hidden_dashes(dash_dot):
+    geometry = np.zeros((221, 221), np.uint8)
+    cv2.rectangle(geometry, (25, 25), (195, 195), 255, 7)
+    cv2.circle(geometry, (110, 110), 58, 255, 7)
+    for y in (78, 142):
+        for x in (53, 97, 141):
+            cv2.line(geometry, (x, y), (x + 25, y), 255, 2)
+
+    axes = np.zeros_like(geometry)
+    cv2.line(axes, (110, 6), (110, 214), 255, 2)
+    horizontal = [(6, 75), (87, 88), (96, 124), (132, 133), (145, 214)]
+    for start, end in horizontal if dash_dot else [(6, 214)]:
+        cv2.line(axes, (start, 110), (end, 110), 255, 2)
+    observed = geometry | axes
+    original = observed.copy()
+
+    cleaned = _strip_centerlines(observed)
+
+    np.testing.assert_array_equal(observed, original)
+    np.testing.assert_array_equal(cleaned, geometry)
+
+
+def test_strip_isolated_centerline_preserves_hidden_dashes_and_guards_large_removal():
+    observed = np.zeros((181, 221), np.uint8)
+    cv2.rectangle(observed, (20, 20), (200, 160), 255, 5)
+    for x in (40, 84, 128, 172):
+        cv2.line(observed, (x, 65), (x + 17, 65), 255, 2)
+    axis = np.zeros_like(observed)
+    for start, end in ((33, 63), (76, 77), (89, 131), (143, 144), (157, 187)):
+        cv2.line(axis, (start, 90), (end, 90), 255, 2)
+    np.testing.assert_array_equal(_strip_centerlines(observed | axis), observed)
+    np.testing.assert_array_equal(_strip_centerlines(axis), axis)
+
+
+@pytest.mark.parametrize("partial_known", [False, True])
+def test_three_panel_comparison_board_with_aligned_ink_dashed_hlr_and_diff(tmp_path, partial_known):
+    actual = {"front": frame(50, 200, 2, -2)}
+    observed = {"front": rectangle(0, 0, 80, 70)}
+    observed["front"]["lines"].append(line((12, 49), (32, 57)))
+    projected = {"front": rectangle(0, 0, 80, 70)}
+    projected["front"]["lines"].append(line((48, 18), (70, 18), kind="dashed"))
+    loaded = loaded_drawings(observed, actual, thickness=3)
+    cv2.line(loaded.clean_binary_mask, (67, 197), (100, 197), 255, 1)
+    # A dash-dot axis appears in TARGET while its unsupported ink is omitted from DIFF.
+    for start, end in ((62, 101), (112, 113), (126, 166), (177, 178), (189, 198)):
+        cv2.line(loaded.clean_binary_mask, (start, 130), (end, 130), 255, 1)
+    partials = ["front"] if partial_known else []
+    report = verify_projections(projected, loaded, ["front"], partials)
+    (caption, png), = render_view_highlight_overlays(
+        loaded, projected, actual, report.per_view, ["front"], partials,
+        save_dir=tmp_path / "boards", round_index=0 if partial_known else None,
+    )
+    for label in ("3-panel comparison", "TARGET", "GENERATED", "DIFF", "FRONT", "R=", "P="):
+        assert label in caption
+    prefix = "comparison_round_0" if partial_known else "comparison"
+    assert (tmp_path / "boards" / f"{prefix}_front.png").read_bytes() == png
+    board = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+    assert board.shape[1] > 2.5 * board.shape[0]
+    side = (board.shape[1] - 2) // 3
+    target, generated, diff = (board[-side:, i * (side + 1):i * (side + 1) + side] for i in range(3))
+    assert np.all(board[-side:, side] == (190, 190, 190))
+    target_ink = np.all(target == (25, 25, 25), axis=-1)
+    generated_ink = np.all(generated == (25, 25, 25), axis=-1)
+    np.testing.assert_array_equal(np.argwhere(target_ink).min(axis=0), np.argwhere(generated_ink).min(axis=0))
+    np.testing.assert_array_equal(np.argwhere(target_ink).max(axis=0), np.argwhere(generated_ink).max(axis=0))
+    assert np.any(np.all(generated == (80, 80, 80), axis=-1))
+    for color in ((210, 180, 155), (45, 165, 45), (235, 90, 10)):
+        assert np.any(np.all(diff == color, axis=-1))
+    assert bool(np.any(np.all(diff == (170, 20, 245), axis=-1))) is (not partial_known)
+    cy = (np.argwhere(target_ink)[:, 0].min() + np.argwhere(target_ink)[:, 0].max()) // 2
+    middle = slice(side // 4, 3 * side // 4)
+    assert np.any(target_ink[cy-2:cy+3, middle])
+    assert np.all(diff[cy-2:cy+3, middle] == 255)
+
+
+def test_failed_chamfer_summary_reports_extra_and_missed_quadrants():
+    observed = {"front": rectangle(0, 0, 100, 100)}
+    observed["front"]["lines"].extend(line((10, y), (44, y)) for y in (72, 80, 88))
+    projected = {"front": rectangle(0, 0, 100, 100)}
+    projected["front"]["lines"].extend(line((56, y), (90, y)) for y in (12, 20, 28))
+    loaded = loaded_drawings(observed, {"front": frame(55, 290, 2, -2)})
+
+    report = verify_projections(projected, loaded, ["front"])
+
+    assert not report.passed
+    assert "[front mismatch:" in report.summary
+    assert "EXTRA projected red/magenta edges in lower half/right half" in report.summary
+    assert "MISSED original blue edges in upper half/left half" in report.summary
 
 
 @pytest.mark.parametrize("use_model", [False, True])

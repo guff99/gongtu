@@ -177,16 +177,47 @@ def _line_candidates(
     return candidates
 
 
-def _point_candidates(ink: np.ndarray, radius: int) -> list[_Candidate]:
+def _point_candidates(
+    ink: np.ndarray, excluded: np.ndarray, point: tuple[float, float], radius: int,
+) -> list[_Candidate]:
+    """Locate isolated dots, hollow point rings (e.g., on projector stems), or stem endpoints."""
     _, _, stats, centers = cv2.connectedComponentsWithStats(ink, connectivity=8)
     height, width = ink.shape
-    max_size = min(15, max(7, round(.45 * radius)))
-    return [
+    max_size = min(22, max(10, round(.55 * radius)))
+    candidates = [
         _Candidate(tuple(center), "isolated_point")
         for (x, y, w, h, area), center in zip(stats[1:], centers[1:])
-        if w <= max_size and h <= max_size and max(w, h) <= 2 * min(w, h)
+        if w <= max_size and h <= max_size and max(w, h) <= 2.2 * min(w, h)
         and x > 0 and y > 0 and x + w < width and y + h < height
-        and area >= max(2, .3 * w * h)
+        and area >= max(2, .25 * w * h)
+    ]
+    # Hollow circular point markers (e.g., c'/c at the ends of a vertical projector line)
+    # appear as small enclosed holes inside a larger connected component.
+    contours, hierarchy = cv2.findContours(ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is not None:
+        max_hole = min(20, max(8, round(.45 * radius)))
+        for idx, contour in enumerate(contours):
+            if hierarchy[0][idx][3] < 0:
+                continue  # outer contour, not an enclosed hole
+            hx, hy, hw, hh = cv2.boundingRect(contour)
+            if not (2 <= hw <= max_hole and 2 <= hh <= max_hole):
+                continue
+            if max(hw, hh) > 2.2 * min(hw, hh):
+                continue
+            if hx <= 0 or hy <= 0 or hx + hw >= width or hy + hh >= height:
+                continue
+            moments = cv2.moments(contour)
+            if moments["m00"] > 0:
+                cx, cy = moments["m10"] / moments["m00"], moments["m01"] / moments["m00"]
+            else:
+                cx, cy = hx + hw / 2.0, hy + hh / 2.0
+            candidates.append(_Candidate((float(cx), float(cy)), "isolated_point"))
+    if candidates:
+        return candidates
+    # Final fallback: a solid dot merged onto the tip of a thin projection stem.
+    return [
+        _Candidate(cand.point, "isolated_point")
+        for cand in _line_candidates(ink, excluded, point, "endpoint")
     ]
 
 
@@ -237,18 +268,32 @@ def snap_anchor(
         if not np.any(ink):
             candidates = []
         elif anchor.kind == "isolated_point":
-            candidates = _point_candidates(ink, radius)
+            candidates = _point_candidates(ink, excluded, point, radius)
         elif anchor.kind == "circle_center":
             candidates = _circle_candidates(ink, hint)
         else:
             candidates = _line_candidates(ink, excluded, point, anchor.kind)
-        best = min(
-            (c for c in candidates if dist(c.point, point) <= radius
-             and 0 <= c.point[0] < right - left and 0 <= c.point[1] < bottom - top
-             and not any(box.x <= c.point[0] + left < box.x + box.w
-                         and box.y <= c.point[1] + top < box.y + box.h for box in text_boxes)),
-            key=lambda c: dist(c.point, point), default=None,
-        )
+        def nearest(options):
+            return min(
+                (c for c in options if dist(c.point, point) <= radius
+                 and 0 <= c.point[0] < right - left and 0 <= c.point[1] < bottom - top
+                 and not any(box.x <= c.point[0] + left < box.x + box.w
+                             and box.y <= c.point[1] + top < box.y + box.h for box in text_boxes)),
+                key=lambda c: dist(c.point, point), default=None,
+            )
+
+        best = nearest(candidates)
+        if anchor.kind in ("vertex", "intersection", "endpoint") and (
+            best is None or dist(best.point, point) > 6
+        ):
+            # Narrow the drawing strokes so thick T-junctions fit cleanly and
+            # thin projectors no longer hide the end of a heavy object edge.
+            core = cv2.erode(ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+            fallback = nearest(_line_candidates(core, excluded, point, anchor.kind))
+            if fallback and dist(fallback.point, point) + 2 < (
+                dist(best.point, point) if best else min(radius, 12)
+            ):
+                best = fallback
 
     snapped = raw if best is None else (best.point[0] + left, best.point[1] + top)
     return SnappedAnchor(
@@ -262,7 +307,7 @@ def snap_anchor(
 
 def adjust_orthographic_anchors(
     anchors: Sequence[SnappedAnchor], *, max_conflict_px: float = 12.0,
-    miter: MiterLine45 | None = None,
+    miter: MiterLine45 | None = None, top_x_offset_px: float = 0.0,
 ) -> AlignmentReport:
     """Equalize shared axes and measure the largest pre-adjustment disagreement."""
     if not isfinite(max_conflict_px) or max_conflict_px < 0:
@@ -277,7 +322,7 @@ def adjust_orthographic_anchors(
     # Each measurement is (view, pixel axis, origin, scale). Depth residuals
     # are expressed in the left view's horizontal pixels.
     axes = [
-        ("x", ("front", 0, 0., 1.), ("top", 0, 0., 1.)),
+        ("x", ("front", 0, 0., 1.), ("top", 0, top_x_offset_px, 1.)),
         ("z", ("front", 1, 0., 1.), ("left", 1, 0., 1.)),
     ]
     if miter is not None:

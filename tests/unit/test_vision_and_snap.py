@@ -26,6 +26,17 @@ def png_bytes(gray):
     return buffer.getvalue()
 
 
+def test_endpoint_snaps_to_transition_from_object_edge_to_thin_projector():
+    mask = np.zeros((300, 300), dtype=np.uint8)
+    mask[35:251, 119:122] = 255
+    mask[35:146, 115:126] = 255
+    cv2.line(mask, (111, 130), (106, 142), 255, 2)
+    anchor = RawAnchor(id="D", label="D", kind="endpoint", view="front", approx_px=(120, 146))
+    hit = snap_anchor(mask, anchor, radius_px=43)
+    assert hit.status == "snapped"
+    assert hit.snapped_px == pytest.approx((120, 145), abs=4)
+
+
 def load_drawing(tmp_path, gray, **kwargs):
     path = tmp_path / "drawing.png"
     path.write_bytes(png_bytes(gray))
@@ -281,6 +292,21 @@ def test_snap_axis_and_isolated_mark():
     assert mark.status == "snapped"
     assert mark.snapped_px == (105, 120)
     assert snap_anchor(ink, raw_anchor((72, 65), "endpoint")).status == "unconfirmed"
+
+
+def test_snap_isolated_hollow_point_on_a_vertical_projection_stem():
+    ink = np.zeros((200, 180), np.uint8)
+    center = (86, 74)
+    cv2.circle(ink, center, 6, 255, 2)
+    cv2.line(ink, (86, 80), (86, 155), 255, 1)
+    anchor = raw_anchor((89, 72), "isolated_point")
+
+    snapped = snap_anchor(ink, anchor, radius_px=24)
+
+    assert snapped.status == "snapped"
+    assert snapped.feature_kind == "isolated_point"
+    assert snapped.snapped_px == pytest.approx(center, abs=.5)
+    assert snapped.snap_delta_px == pytest.approx(dist(anchor.approx_px, center), abs=.5)
 
 
 @pytest.mark.parametrize("radius", [12, 28])

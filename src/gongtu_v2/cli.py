@@ -12,6 +12,8 @@ from typing import TypedDict
 from gongtu_v2.contracts import SolveStatus
 
 
+DEFAULT_EXCLUDED_BENCHMARK_TASKS = frozenset({"q15"})
+
 _SUCCESS_STATUSES = {
     SolveStatus.SOLVED, SolveStatus.CANDIDATE_CONSISTENT, SolveStatus.AMBIGUOUS,
     SolveStatus.PARTIAL, SolveStatus.BLOCKED_SCALE, SolveStatus.ROUTE_DEFERRED,
@@ -61,6 +63,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     evaluate = commands.add_parser("eval", help="Solve and score a read-only benchmark")
     evaluate.add_argument("--benchmark-root", required=True, type=Path)
     evaluate.add_argument("--tasks", help="Comma-separated task IDs")
+    evaluate.add_argument("--score-only", action="store_true",
+                          help="Score existing solution.json outputs offline without calling any VLM")
     for command in (solve, evaluate):
         command.add_argument("--out", required=True, type=Path, help="Output directory")
         command.add_argument("--env", type=Path, help="Configuration file (default .env)")
@@ -87,7 +91,7 @@ def _run_command(args: argparse.Namespace) -> int:
     from gongtu_v2.orchestrator import run_benchmark_eval, solve_image
 
     try:
-        config = load_config(args.env)
+        config = None if getattr(args, "score_only", False) else load_config(args.env)
         if args.command == "solve":
             result, _ = solve_image(args.image, args.out, config=config, export_html=not args.no_html)
             if args.json:
@@ -106,8 +110,19 @@ def _run_command(args: argparse.Namespace) -> int:
         tasks = None if args.tasks is None else [part.strip() for part in args.tasks.split(",")]
         if tasks is not None and not all(tasks):
             raise ValueError("--tasks requires a comma-separated list of task IDs")
+        excluded = []
+        if tasks is None:
+            catalog_path = args.benchmark_root / "data" / "eval" / "final_exam" / "tasks.json"
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            ids = [task["id"] for task in (catalog if isinstance(catalog, list) else catalog["tasks"])]
+            excluded = [task for task in ids if task in DEFAULT_EXCLUDED_BENCHMARK_TASKS]
+            if excluded:
+                tasks = [task for task in ids if task not in DEFAULT_EXCLUDED_BENCHMARK_TASKS]
+                for task in excluded:
+                    print(f"Skipping excluded task {task} (incomplete source problem image)", file=sys.stderr)
         report = run_benchmark_eval(args.benchmark_root, args.out, config=config, task_ids=tasks,
-                                    export_html=not args.no_html)
+                                    export_html=not args.no_html, excluded_task_ids=excluded,
+                                    score_only=args.score_only)
         if args.json:
             print(json.dumps(report, indent=2))
         else:

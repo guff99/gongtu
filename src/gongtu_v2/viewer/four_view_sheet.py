@@ -11,7 +11,7 @@ VIEWS = ('front', 'left', 'top', 'iso')
 
 
 def compose_four_views(projections, centers=None, given_views=('front','top'),
-                       width=1440, labels=False, iso_hidden=False):
+                       width=1440, labels=False, iso_hidden=False, *, construction=False):
     if isinstance(width, bool) or not isinstance(width, (int,float)) or not math.isfinite(width) or width<400:
         raise ValueError('width must be a finite number >= 400')
     if not isinstance(labels,bool) or not isinstance(iso_hidden,bool):
@@ -42,6 +42,10 @@ def compose_four_views(projections, centers=None, given_views=('front','top'),
     iso_scale=min(cell/(i[2]-i[0]),cell/(i[3]-i[1]))
     iso_x=right_left+(cell-iso_scale*(i[2]-i[0]))/2-iso_scale*i[0]
     iso_y=lower_top+iso_scale*i[3]
+    iso_top = lower_top
+    if construction:
+        iso_top += scale * depth + margin
+        iso_y += scale * depth + margin
     frames={
         'front':(front_x,baseline,scale),
         'top':(front_x,lower_top+scale*t[3],scale),
@@ -49,7 +53,7 @@ def compose_four_views(projections, centers=None, given_views=('front','top'),
         'iso':(iso_x,iso_y,iso_scale),
     }
     scene=dict(version=1,title='三视图与轴测线框图',width=width,
-               height=lower_top+max(scale*(t[3]-t[1]),iso_scale*(i[3]-i[1]))+margin,
+               height=max(lower_top+scale*(t[3]-t[1]),iso_top+iso_scale*(i[3]-i[1]))+margin,
                elements=[])
     elements=scene['elements']
     for view in VIEWS:
@@ -78,6 +82,112 @@ def compose_four_views(projections, centers=None, given_views=('front','top'),
                                  at=[ox+s*box[0],oy-s*box[3]-width*.018],
                                  text=caption,size=width*.016,color='#000000'))
     return scene
+
+
+def _feature_points(paths, tolerance, limit=8):
+    points = set()
+    for path in paths:
+        points.update((tuple(path[0]), tuple(path[-1])))
+        for axis in (0, 1):
+            points.add(tuple(min(path, key=lambda p: (p[axis], p[1 - axis]))))
+            points.add(tuple(max(path, key=lambda p: (p[axis], p[1 - axis]))))
+    if not points:
+        return []
+    remaining = sorted(points)
+    selected = [remaining.pop(0)]
+    while remaining and len(selected) < limit:
+        point = max(remaining, key=lambda p: min(math.dist(p, q) for q in selected))
+        if min(math.dist(point, q) for q in selected) < tolerance:
+            break
+        remaining.remove(point)
+        selected.append(point)
+    return selected
+
+
+def _projector_start(paths, axis, position, *, forward):
+    """Find the source stroke meeting the shared coordinate closest to the target."""
+    hits = []
+    for path in paths:
+        for a, b in zip(path, path[1:]):
+            lo, hi = sorted((a[axis], b[axis]))
+            if not lo - 1e-6 <= position <= hi + 1e-6:
+                continue
+            other = 1 - axis
+            if hi - lo < 1e-6:
+                hits.extend((a[other], b[other]))
+            else:
+                fraction = (position - a[axis]) / (b[axis] - a[axis])
+                hits.append(a[other] + fraction * (b[other] - a[other]))
+    if not hits:
+        # A shared coordinate can run through a gap in the printed outline.
+        hits = [p[1 - axis] for path in paths for p in path]
+    return (max if forward else min)(hits)
+
+
+def left_projectors(front, top, left, elbow):
+    """Height transfer from front, and depth transfer from top via the miter."""
+    return (("height", [front, left]), ("width", [top, elbow, left]))
+
+
+def add_orthographic_construction_traces(scene):
+    """Construct first-angle projectors in the sheet's existing pixel coordinates."""
+    paths = {view: [e["points"] for e in scene["elements"] if e["view"] == view]
+             for view in ("front", "top", "left")}
+    targets = {view: [e["points"] for e in scene["elements"]
+                      if e["view"] == view and e["layer"] == "solution"]
+               for view in paths}
+    margin = scene["width"] * .045
+    z_floor = max(p[1] for view in ("front", "left") for path in paths[view] for p in path)
+    y_near = min(p[1] for path in paths["top"] for p in path)
+    x_near = min(p[0] for path in paths["left"] for p in path)
+    # The top and left use the same depth scale. Their corresponding near
+    # edges must be at equal distance from the elbow, even in unequal cells.
+    oy = (z_floor + y_near) / 2
+    ox = x_near - (y_near - oy)
+    depth = max(max(p[0] - ox for path in paths["left"] for p in path),
+                max(p[1] - oy for path in paths["top"] for p in path))
+    traces = []
+
+    def draw(id_, points, *, axis=False):
+        if math.dist(points[0], points[-1]) < 1e-6:
+            return
+        traces.append({"id": id_, "type": "polyline", "points": points, "layer": "construction",
+                       "stage": 1, "color": "#637d92", "opacity": .68 if axis else .46,
+                       "width": 1.4 if axis else 1.0, "line_type": "center" if axis else "visible"})
+
+    draw("axis-OX", [(margin / 2, oy), (scene["width"] - margin / 2, oy)], axis=True)
+    draw("axis-OZ", [(ox, oy), (ox, margin / 2)], axis=True)
+    draw("axis-OY", [(ox, oy), (ox, oy + depth + margin / 3)], axis=True)
+    draw("miter-45", [(ox, oy), (ox + depth + margin / 3, oy + depth + margin / 3)], axis=True)
+    for label, at in (("X", (margin * .2, oy - 5)), ("O", (ox + 5, oy - 5)),
+                      ("Z", (ox + 5, margin / 2)), ("Y", (ox - 14, oy + depth + margin / 3)),
+                      ("45°", (ox + depth + margin / 3, oy + depth + margin / 3))):
+        traces.append({"id": f"trace-label-{label}", "type": "text", "text": label, "at": at,
+                       "layer": "construction", "stage": 1, "color": "#637d92", "size": 16})
+    for view, target_paths in targets.items():
+        seen = set()
+        for index, (x, y) in enumerate(_feature_points(target_paths, scene["width"] * .012)):
+            if view == "front":
+                length = (x, _projector_start(paths["top"], 0, x, forward=False))
+                height = (_projector_start(paths["left"], 1, y, forward=False), y)
+                rays = (("length", [length, (x, y)]), ("height", [height, (x, y)]))
+            elif view == "top":
+                front = (x, _projector_start(paths["front"], 0, x, forward=True))
+                elbow = (ox + y - oy, y)
+                left = (elbow[0], _projector_start(paths["left"], 0, elbow[0], forward=True))
+                rays = (("length", [front, (x, y)]), ("width", [left, elbow, (x, y)]))
+            else:
+                front = (_projector_start(paths["front"], 1, y, forward=True), y)
+                elbow = (x, oy + x - ox)
+                top = (_projector_start(paths["top"], 1, elbow[1], forward=True), elbow[1])
+                rays = left_projectors(front, top, (x, y), elbow)
+            for kind, points in rays:
+                axis_value = x if kind == "length" or (kind == "width" and view == "left") else y
+                if not any(kind == previous and abs(axis_value - coordinate) < 3
+                           for previous, coordinate in seen):
+                    draw(f"project-{view}-{kind}-{index}", points)
+                    seen.add((kind, axis_value))
+    scene["elements"][:0] = traces
 
 
 def scene_from_shape(shape, centers=None, given_views=('front','top'), width=1440,
