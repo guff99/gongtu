@@ -1,8 +1,11 @@
 """Translate the internal geometry kernel to the v2 first-angle contract."""
 
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from math import isfinite, log10
 from typing import Any, Literal
 
+from gongtu_v2.adapters.grading_adapter import text_answer_entity, text_answer_terms
 from gongtu_v2.contracts import (
     Curve2D,
     Line2D,
@@ -11,6 +14,7 @@ from gongtu_v2.contracts import (
     SolveCandidate,
     SolveResult,
     SolveStatus,
+    SubtaskSpec,
     ViewProjection2D,
 )
 from gongtu_v2.utils.coords import (
@@ -24,7 +28,7 @@ from . import point_line_plane
 from .construction_planner import METHOD_OPERATIONS, plan_construction
 from .legacy_contracts import VIEW_AXES
 from .polyhedra import solve_polyhedron
-from .surfaces import cone_surface_projection
+from .surfaces import CONE_OUTLINE_ID, cone_rim_labels, cone_surface_projection
 from gongtu_v2.viewer.four_view_sheet import left_projectors
 
 _CONE = "cone_surface_projection"
@@ -37,9 +41,7 @@ def _bounded_constraints(payload):
     data = dict(payload)
     for key in ("axis", "bounded_polygon"):
         value = data.get(key)
-        if value is None or value is False or (
-            key == "bounded_polygon" and value is True and data.get("polygons") and not data.get("planes")
-        ):
+        if value is None or value is False or (key == "bounded_polygon" and isinstance(value, bool)):
             data.pop(key, None)
         elif not isinstance(value, (list, tuple)):
             raise ValueError(f"{key} requires a sequence of points")
@@ -54,10 +56,32 @@ def _legacy_payload(operation, payload, *, world):
         for key in ("length", "radius"):
             if key not in data and key in cone:
                 data[key] = cone[key]
+        named = {**data.get("anchors", {}), **data.get("vertices", {})}
+
+        def coordinates(value):
+            return named[value] if isinstance(value, str) else value
+
+        axis = cone.get("axis") or (cone.get("apex", data.get("apex", (0, 0, 0))), cone.get("base_center"))
         if "origin" not in data:
-            data["origin"] = cone.get("apex", data.get("apex", (0, 0, 0)))
+            data["origin"] = coordinates(axis[0])
+        if "axis_direction" in cone:
+            data.setdefault("axis_direction", cone["axis_direction"])
+        if data.get("length") is None:
+            base = data.get("base_center", axis[1])
+            if base is not None:
+                data["base_center"] = coordinates(base)
+        if data.get("radius") is None or data.get("length") is None:
+            rim_spec = {**data, **cone}
+            if rim_spec.get("rim") is None:
+                rim_spec["rim"] = data.get("rim")
+            data["rim_points"] = [*data.get("rim_points", ()),
+                                  *(named[label] for label in cone_rim_labels(rim_spec) if label in named)]
         if world:
             data["origin"] = world_to_legacy_point(data["origin"])
+            if data.get("length") is None and data.get("base_center") is not None:
+                data["base_center"] = world_to_legacy_point(data["base_center"])
+            if data.get("rim_points"):
+                data["rim_points"] = [world_to_legacy_point(point) for point in data["rim_points"]]
             data["points"] = [
                 {**item, "position": world_view_to_legacy_view(item["position"], item["view"])}
                 for item in data.get("points", [])
@@ -164,7 +188,8 @@ def _world_record(record):
 
 def _world_projection(view, projection):
     points = [
-        Point2D(x=u, y=v, label=name, visibility=projection.get("point_visibility", {}).get(name, "visible"))
+        Point2D(x=u, y=v, label=name, visibility=projection.get("point_visibility", {}).get(name, "visible"),
+                role=projection.get("point_roles", {}).get(name, "answer"))
         for name, xy in projection.get("points", {}).items()
         for u, v in (legacy_view_to_world_view(xy, view),)
     ]
@@ -193,7 +218,8 @@ def _cone_objects(projections, candidate):
     objects = {name: {} for name in (*candidate["points"], *polylines)}
     for view, projection in projections.items():
         for point in projection.points:
-            objects[point.label][view] = ViewProjection2D(points=[point])
+            if point.label in candidate["points"]:
+                objects[point.label][view] = ViewProjection2D(points=[point])
         for name in polylines:
             curves = []
             for line in projection.lines:
@@ -225,9 +251,43 @@ def _geometry_validation(outcome):
     return data
 
 
+def _normalize_cone_objects(payload):
+    # Reserve explicitly named objects before giving unnamed or distinct
+    # colliding observations their own identifiers.
+    fields = ("points", "polylines")
+    reserved = {name.strip() for field in fields for item in payload.get(field, ())
+                if isinstance(name := item.get("name"), str) and name.strip()}
+    used = {CONE_OUTLINE_ID} if payload.get("outline_views") else set()
+    normalized = {}
+    for field, fallback in zip(fields, ("point", "polyline")):
+        items = []
+        seen = []
+        for item in payload.get(field, ()):
+            name = item.get("name")
+            if name is None:
+                name = ""
+            if not isinstance(name, str):
+                raise ValueError("Cone object names must be strings")
+            observation = {**item, "name": name.strip()}
+            if observation in seen:
+                continue
+            seen.append(observation)
+            base = observation["name"] or fallback
+            name = base
+            suffix = 2
+            if name in used or (not observation["name"] and name in reserved):
+                while f"{base}_{suffix}" in used or f"{base}_{suffix}" in reserved:
+                    suffix += 1
+                name = f"{base}_{suffix}"
+            used.add(name)
+            items.append({**observation, "name": name})
+        normalized[field] = items
+    return {**payload, **normalized}
+
+
 def _solve(operation, payload):
     if operation == _CONE:
-        return cone_surface_projection(payload)
+        return cone_surface_projection(_normalize_cone_objects(payload))
     if operation == _POLYHEDRON:
         return solve_polyhedron(payload)
     return point_line_plane.solve(operation, payload)
@@ -261,6 +321,43 @@ def _polyhedron_steps(projections, frames):
                           for label, points in segments if points[0] != points[-1]]}]
 
 
+def _classified_text_answers(raw, text_slots):
+    answers = {slot: [answer] for slot, answer in raw.get("text", {}).items()}
+    entities = {}
+    for canonical, keys, answer in raw.get("text_entities", ()):
+        kind, _, vertices = canonical.partition("_")
+        aliases = []
+        for key in keys:
+            entity = text_answer_entity(key)
+            if entity is not None and entity[0] == kind and sorted(entity[1]) == sorted(vertices):
+                aliases.append(f"{kind}_{entity[1]}")
+        if text_slots or aliases:
+            for key in aliases or (canonical,):
+                entities[key] = [answer]
+    resolved = {**entities, **answers}
+    casefolded = {key.casefold(): terms for key, terms in resolved.items()}
+    fills = Counter(slot.fill_slot.casefold() for slot in text_slots if slot.fill_slot)
+    for slot in text_slots:
+        keys = (slot.id, slot.object_id)
+        terms = next((casefolded[key.casefold()] for key in keys if key and key.casefold() in casefolded), None)
+        if terms is None:
+            terms = text_answer_terms(slot.model_dump(), entities)
+        if terms is None and slot.object_id:
+            matches = [terms for kind in ("plane", "line") if
+                       (terms := text_answer_terms({"fill_slot": f"{kind}_{slot.object_id}"}, entities)) is not None]
+            if len(matches) == 1:
+                terms = matches[0]
+        unique_fill = slot.fill_slot and fills[slot.fill_slot.casefold()] == 1
+        if terms is None and unique_fill:
+            terms = text_answer_terms(slot.model_dump(), answers)
+        if terms is not None:
+            if slot.id:
+                resolved.setdefault(slot.id, terms)
+            if unique_fill:
+                resolved.setdefault(slot.fill_slot, terms)
+    return resolved
+
+
 def solve_descriptive(
     operation: str,
     payload: dict[str, Any],
@@ -268,6 +365,7 @@ def solve_descriptive(
     input_frame: Literal["world", "legacy"] = "world",
     render_frames: Mapping[str, RenderFrame] | None = None,
     provenance: dict[str, Any] | None = None,
+    text_slots: Sequence[SubtaskSpec] = (),
 ) -> SolveResult:
     """Run a descriptive construction and return first-angle geometry.
 
@@ -290,7 +388,8 @@ def solve_descriptive(
             given_views = [view for view in data.get("given_views", [])
                            if view not in outcome["candidates"][0]["projections"]]
             if given_views:
-                stock = {key: data[key] for key in ("vertices", "faces")}
+                stock = {key: data[key] for key in ("vertices", "faces", "visibility_coordinate_tolerance")
+                         if key in data}
                 known = solve_polyhedron({**stock, "target_views": given_views})
                 if not known["candidates"]:
                     raise ValueError(known["reason"])
@@ -307,6 +406,7 @@ def solve_descriptive(
     plans = ()
     if provenance is not None and operation in METHOD_OPERATIONS:
         plans = plan_construction(operation, data, outcome, _legacy_render_frames(frames), provenance)
+    text_slots = [slot for slot in text_slots if slot.kind == "text"]
     plans_by_method = {plan["method"]: plan for plan in plans}
     methods = outcome.get("methods")
     validation = _geometry_validation(outcome)
@@ -337,18 +437,34 @@ def solve_descriptive(
                 candidate_steps = projectors
             candidate_id = f"cand-{len(candidates) + 1}"
             candidate_ids.append(candidate_id)
+            metrics = _world_record(geometry["validation"])
+            answers = _classified_text_answers(raw, text_slots)
+            if operation == "point_plane_distance" and metrics.get("physical_scale_verified") is True:
+                distance = metrics.get("distance_mm")
+                if type(distance) in (int, float) and isfinite(distance):
+                    precision = payload.get("precision_mm", .1)
+                    decimals = (int(round(-log10(precision))) if isinstance(precision, (int, float))
+                                and 0 < precision <= 1 else 1)
+                    answer = [f"{distance:.{decimals}f}"]
+                    answers["distance_mm"] = answer
+                    for slot in text_slots:
+                        if any("distance_mm" in key.casefold() or "true_length_mm" in key.casefold()
+                               for key in (slot.id, slot.fill_slot) if key):
+                            for key in (slot.id, slot.fill_slot):
+                                if key:
+                                    answers[key] = answer
             candidates.append(SolveCandidate(
                 id=candidate_id,
                 method=method,
                 projections=projections,
                 object_projections=_cone_objects(projections, raw) if operation == _CONE else {},
                 render_frames=frames,
-                text_answers={slot: [answer] for slot, answer in raw.get("text", {}).items()},
+                text_answers=answers,
                 steps=candidate_steps,
                 traces=traces,
                 source_mode=payload.get("source_mode", "proportional"),
                 assumptions=geometry.get("modeling_assumptions", []),
-                metrics=_world_record(geometry["validation"]),
+                metrics=metrics,
             ))
         if methods:
             method_records[method] = {

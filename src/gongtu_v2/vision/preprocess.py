@@ -13,9 +13,6 @@ MIN_STD = 18.0
 MIN_INK = 0.002
 MAX_INK = 0.60
 MAX_SIDE = 2000
-MAX_ANGLE = 12.0
-INK_PERCENTILE = 20
-MIN_GAIN = 1.15
 
 
 class QualityError(Exception):
@@ -52,56 +49,6 @@ def _de_shadow(gray: Image.Image) -> Image.Image:
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
 
-def _row_projection_variance(img: Image.Image) -> float:
-    """行投影的**归一化**方差。排齐的线条会让投影出现尖锐峰，该值最大。
-
-    两个坑（都是实测踩出来的）：
-    1. 阈值不能用均值：`rotate(expand=True)` 会加白边抬高均值，于是更多像素被算作前景，
-       墨量一涨方差就涨，跟排齐与否无关——那样会在大角度上得到假峰值。
-       这里改用**固定分位数**取前景，前景占比恒定。
-    2. 方差仍随墨量绝对值变化，所以最后按行和的总和归一化，做到尺度无关。
-    """
-    arr = np.asarray(img, dtype=np.float32)
-    thr = np.percentile(arr, INK_PERCENTILE)
-    ink = (arr <= thr).astype(np.float32)
-    rows = ink.sum(axis=1)
-    total = rows.sum()
-    if total <= 0:
-        return 0.0
-    return float(np.var(rows / total))
-
-
-def _estimate_angle(gray: Image.Image) -> float:
-    """粗搜 + 细搜找行投影方差最大的角度，但**只有在明显更优时才纠偏**。
-
-    实测教训：工程图里线条密集且多方向，投影方差的最大点经常落在 ±10° 附近，
-    直接照搬会把本来端正的图转歪（矫枉过正）。所以强制要求
-    `最佳角度得分 > 0° 得分 × MIN_GAIN`，否则当作 0°。
-    """
-    probe = gray
-    if probe.width > 500:
-        h = int(probe.height * 500 / probe.width)
-        probe = probe.resize((500, max(h, 1)), Image.BILINEAR)
-
-    base = _row_projection_variance(probe)      # 0° 的基准分
-
-    best_angle, best_score = 0.0, base
-    for a in np.arange(-MAX_ANGLE, MAX_ANGLE + 0.001, 1.0):
-        score = _row_projection_variance(probe.rotate(float(a), expand=True, fillcolor=255))
-        if score > best_score:
-            best_angle, best_score = float(a), score
-
-    for a in np.arange(best_angle - 1.0, best_angle + 1.001, 0.25):
-        score = _row_projection_variance(probe.rotate(float(a), expand=True, fillcolor=255))
-        if score > best_score:
-            best_angle, best_score = float(a), score
-
-    # 提升不明显就不动它；角度过小也不值得动
-    if best_score < base * MIN_GAIN or abs(best_angle) < 0.3:
-        return 0.0
-    return float(best_angle)
-
-
 def _quality_gate(gray: Image.Image) -> tuple[float, float]:
     if min(gray.size) < MIN_SIDE:
         raise QualityError(
@@ -124,7 +71,11 @@ def _quality_gate(gray: Image.Image) -> tuple[float, float]:
 
 
 def preprocess(image_bytes: bytes, *, enable_deskew: bool = False) -> PreprocessResult:
-    """处理一张题图。质量不达标抛 QualityError。"""
+    """Quality-check and normalize a drawing.
+
+    The deprecated enable_deskew argument is ignored. Affine correction
+    belongs to vision.deskew so callers can register pixels to the source.
+    """
     try:
         with Image.open(io.BytesIO(image_bytes)) as img:
             gray = ImageOps.grayscale(ImageOps.exif_transpose(img))
@@ -135,11 +86,6 @@ def preprocess(image_bytes: bytes, *, enable_deskew: bool = False) -> Preprocess
     cleaned = _de_shadow(gray)
     cleaned = ImageOps.autocontrast(cleaned, cutoff=1)
 
-    # 工程图的投影方差可能出现假峰，默认关闭纠偏。
-    angle = _estimate_angle(cleaned) if enable_deskew else 0.0
-    if angle:
-        cleaned = cleaned.rotate(angle, expand=True, fillcolor=255)
-
     # 超大图缩到长边 2000：省 API 的 token，也省 2G 服务器上的内存
     if max(cleaned.size) > MAX_SIDE:
         ratio = MAX_SIDE / max(cleaned.size)
@@ -148,7 +94,7 @@ def preprocess(image_bytes: bytes, *, enable_deskew: bool = False) -> Preprocess
 
     buf = io.BytesIO()
     cleaned.save(buf, format="PNG")
-    return PreprocessResult(image_bytes=buf.getvalue(), angle=angle,
+    return PreprocessResult(image_bytes=buf.getvalue(), angle=0.0,
                             width=cleaned.width, height=cleaned.height,
                             std=std, ink_ratio=ink)
 

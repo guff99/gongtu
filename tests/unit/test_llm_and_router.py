@@ -123,10 +123,10 @@ def test_strong_thinking_controls(transport, level, expected_budget):
     create.return_value = _completion("{}")
     _call(LLMClient(AppConfig(strong_vlm_thinking=level), openai_client=transport), tier="strong")
     kwargs = create.call_args.kwargs
-    expected = {"enable_thinking": expected_budget is not None}
-    if expected_budget is not None:
-        expected["thinking_budget"] = expected_budget
-    assert kwargs["extra_body"] == expected
+    if expected_budget is None:
+        assert "extra_body" not in kwargs
+    else:
+        assert kwargs["extra_body"] == {"enable_thinking": True, "thinking_budget": expected_budget}
     assert "max_tokens" not in kwargs
 
 

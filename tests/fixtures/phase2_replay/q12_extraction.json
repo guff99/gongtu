@@ -1,0 +1,306 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_final17/q12/solution.json",
+    "sha256": "a9048d0813a15b84bd60406f411a78d635233803271f873fd6d025926ed98c9d",
+    "status": "calibration_conflict",
+    "reason": "C (x) differs by 39.39 px (limit 20.16 px)"
+  },
+  "problem_path": "data/eval/final_exam/batch-2026-10-24/Screenshot_2026-10-24-15-33-14-218_com.tencent.mm - 副本.jpg",
+  "problem_sha256": "b64509b69f192d80c9f527314d3f4122bf005228769d0cf886eea332afcd3412",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.95,
+    "given_views": [
+      "front",
+      "top",
+      "left"
+    ],
+    "target_views": [
+      "front",
+      "top",
+      "left"
+    ],
+    "partial_known_views": [
+      "left"
+    ],
+    "subtask_specs": [
+      {
+        "id": "s1",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "AB",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Complete the side (W/left) projection a\"b\" of horizontal line AB; as a horizontal line its left projection is horizontal at the height of a'b', with depth taken from the top view ab."
+      },
+      {
+        "id": "s2",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "CD",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Complete the side (W/left) projection c\"d\" of profile line CD; being parallel to W it shows true length there, set equal to the true length of AB (length of ab in top view)."
+      },
+      {
+        "id": "s3",
+        "kind": "prerequisite",
+        "target_view": null,
+        "object_id": "AB∩CD",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Enforce that AB and CD intersect: their projections must share a common point in all three views; use this intersection together with the equal-true-length condition to fix the endpoints of c\"d\"."
+      },
+      {
+        "id": "s4",
+        "kind": "geometry",
+        "target_view": "front",
+        "object_id": "AB,CD",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Verify/complete the front (V) projections a'b' (horizontal) and c'd' (vertical) consistent with the intersection and equal-length conditions."
+      },
+      {
+        "id": "s5",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "AB,CD",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Verify/complete the top (H) projections ab (true length of horizontal AB) and cd (vertical, parallel to OY) consistent with the intersection."
+      }
+    ],
+    "problem_summary": "Horizontal line AB intersects profile line CD and their true lengths are equal; complete the three-view projections of AB and CD, retaining construction traces (15 pts).",
+    "reason": "Printed instruction names lines AB (horizontal) and CD (profile), states they intersect with equal true lengths, and asks to complete their three-view projections while keeping construction traces. This is a named line-projection construction (descriptive geometry), not solid orthographic or mechanical part work. Front and top projections are given; the left (W) view is only partially drawn (a single horizontal stroke) and must be completed for both lines."
+  },
+  "extracted_payload": {
+    "operation": "equal_length_intersecting_lines",
+    "anchors": [
+      {
+        "id": "A_front",
+        "label": "A",
+        "view": "front",
+        "approx_px": [
+          491.6,
+          608.4
+        ],
+        "candidate_ids": [
+          "02"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "endpoint",
+        "object_id": "AB",
+        "hidden_bracket": false
+      },
+      {
+        "id": "B_front",
+        "label": "B",
+        "view": "front",
+        "approx_px": [
+          760,
+          608.5
+        ],
+        "candidate_ids": [
+          "34",
+          "13"
+        ],
+        "candidate_probs": [
+          0.4,
+          0.2
+        ],
+        "kind": "endpoint",
+        "object_id": "AB",
+        "hidden_bracket": false
+      },
+      {
+        "id": "C_front",
+        "label": "C",
+        "view": "front",
+        "approx_px": [
+          693.6,
+          475
+        ],
+        "candidate_ids": [
+          "32",
+          "17"
+        ],
+        "candidate_probs": [
+          0.8,
+          0.2
+        ],
+        "kind": "endpoint",
+        "object_id": "CD",
+        "hidden_bracket": false
+      },
+      {
+        "id": "D_front",
+        "label": "D",
+        "view": "front",
+        "approx_px": [
+          693.6,
+          694
+        ],
+        "candidate_ids": [
+          "29",
+          "38"
+        ],
+        "candidate_probs": [
+          0.7,
+          0.3
+        ],
+        "kind": "endpoint",
+        "object_id": "CD",
+        "hidden_bracket": false
+      },
+      {
+        "id": "A_top",
+        "label": "A",
+        "view": "top",
+        "approx_px": [
+          491.5,
+          854.5
+        ],
+        "candidate_ids": [
+          "01",
+          "03",
+          "06"
+        ],
+        "candidate_probs": [
+          0.6,
+          0.25,
+          0.1
+        ],
+        "kind": "endpoint",
+        "object_id": "AB",
+        "hidden_bracket": false
+      },
+      {
+        "id": "B_top",
+        "label": "B",
+        "view": "top",
+        "approx_px": [
+          756.2,
+          1114.3
+        ],
+        "candidate_ids": [
+          "05"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "AB",
+        "hidden_bracket": false
+      },
+      {
+        "id": "C_top",
+        "label": "C",
+        "view": "top",
+        "approx_px": [
+          693.7,
+          1202.5
+        ],
+        "candidate_ids": [
+          "07"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "CD",
+        "hidden_bracket": false
+      },
+      {
+        "id": "D_top",
+        "label": "D",
+        "view": "top",
+        "approx_px": [
+          693.6,
+          940
+        ],
+        "candidate_ids": [],
+        "candidate_probs": [],
+        "kind": "endpoint",
+        "object_id": "CD",
+        "hidden_bracket": false
+      }
+    ],
+    "constraints": {
+      "line1": [
+        "A",
+        "B"
+      ],
+      "line2": [
+        "C",
+        "D"
+      ],
+      "equal_true_length": true,
+      "intersect": true
+    },
+    "source_mode": "proportional",
+    "assumptions": [
+      "Left (W) view shows only a single horizontal stroke at the height of a'b'; endpoints a\"b\" and c\"d\" are not printed there.",
+      "Front c'd' is vertical and top cd is vertical (parallel to OY), consistent with CD being a profile line; front a'b' is horizontal, consistent with AB being a horizontal line."
+    ],
+    "topology_edges": [
+      [
+        "A_front",
+        "B_front"
+      ],
+      [
+        "C_front",
+        "D_front"
+      ],
+      [
+        "A_top",
+        "B_top"
+      ],
+      [
+        "C_top",
+        "D_top"
+      ]
+    ],
+    "collinear_triples": [],
+    "geometry_priors": [
+      {
+        "type": "horizontal_line",
+        "labels": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "type": "profile_line",
+        "labels": [
+          "C",
+          "D"
+        ]
+      }
+    ],
+    "unobserved_projections": [
+      {
+        "label": "A",
+        "view": "left"
+      },
+      {
+        "label": "B",
+        "view": "left"
+      },
+      {
+        "label": "C",
+        "view": "left"
+      },
+      {
+        "label": "D",
+        "view": "left"
+      }
+    ]
+  }
+}

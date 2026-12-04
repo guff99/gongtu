@@ -5,6 +5,7 @@ Depth increases towards the viewer: front=y, top=z, left=-x.
 """
 from __future__ import annotations
 
+from itertools import combinations
 import math
 
 import numpy as np
@@ -12,6 +13,7 @@ import numpy as np
 from .legacy_contracts import VIEW_AXES, VIEW_DEPTH, result
 
 VIEWS = {view: axes + VIEW_DEPTH[view] for view, axes in VIEW_AXES.items()}
+_MAX_SNAP_DIRECTION_ERROR = .02
 
 
 def _vec(value):
@@ -144,25 +146,63 @@ def _edge_parameters(a, b, polygon, tolerance):
     return out
 
 
-def project_mesh(faces, view, tolerance=1e-6, feature_edges=None, *, named_points=None):
+def _edge_on_section(face, polygon, depth, sign, tolerance):
+    # A ray parallel to an edge-on face can still meet its boundary. Use
+    # projected distance along the face and keep the depth at each vertex.
+    a, b = max(combinations(polygon, 2), key=lambda pair: np.linalg.norm(pair[1] - pair[0]))
+    span = np.linalg.norm(b - a)
+    if span <= tolerance:
+        return None
+    direction = (b - a) / span
+    if any(abs(_cross(direction, p - a)) > tolerance for p in polygon):
+        return None
+    boundary = [(float(np.dot(p - a, direction)), sign * vertex[depth]) for p, vertex in zip(polygon, face)]
+    return a, direction, list(zip(boundary, boundary[1:] + boundary[:1]))
+
+
+def _edge_on_occludes(uv, point_depth, section, tolerance):
+    origin, direction, boundary = section
+    if abs(_cross(direction, uv - origin)) > tolerance:
+        return False
+    station = np.dot(uv - origin, direction)
+    for (a, da), (b, db) in boundary:
+        if min(a, b) - tolerance <= station <= max(a, b) + tolerance:
+            if abs(b - a) <= tolerance:
+                nearest = max(da, db)
+            else:
+                fraction = min(1., max(0., (station - a) / (b - a)))
+                nearest = da + (db - da) * fraction
+            if nearest - point_depth > tolerance:
+                return True
+    return False
+
+
+def project_mesh(faces, view, tolerance=1e-6, feature_edges=None, *, named_points=None,
+                 coordinate_tolerance=0.):
     if view not in VIEWS:
         raise ValueError("Unsupported view")
     u, v, depth, sign = VIEWS[view]
-    descriptors = []
+    descriptors, edge_on_sections = [], []
+    overlap_tolerance = max(tolerance, coordinate_tolerance)
     for face in faces:
         n = _normal(face)
         polygon = [p[[u, v]] for p in face]
+        section = _edge_on_section(face, polygon, depth, sign, overlap_tolerance)
         if abs(n[depth]) > tolerance:
             descriptors.append((polygon, n, float(np.dot(n, face[0]))))
+        if section is not None:
+            edge_on_sections.append(section)
 
-    def is_hidden(point):
+    def is_hidden(point, *, include_edge_on=False):
         uv = point[[u, v]]
         for polygon, normal, offset in descriptors:
             if _inside(uv, polygon, tolerance):
                 surface_depth = (offset - normal[u] * uv[0] - normal[v] * uv[1]) / normal[depth]
                 if sign * (surface_depth - point[depth]) > tolerance:
                     return True
-        return False
+        return include_edge_on and any(
+            _edge_on_occludes(uv, sign * point[depth], section, overlap_tolerance) for section in edge_on_sections
+        )
 
     edges = [] if feature_edges is None else list(feature_edges)
     for face in faces:
@@ -181,6 +221,13 @@ def project_mesh(faces, view, tolerance=1e-6, feature_edges=None, *, named_point
         cuts = [0., 1.]
         for polygon, _, _ in descriptors:
             cuts.extend(_edge_parameters(a, b, polygon, tolerance))
+        for origin, direction, boundary in edge_on_sections:
+            if max(abs(_cross(direction, uv - origin)) for uv in (a, b)) > overlap_tolerance:
+                continue
+            start, end = (np.dot(uv - origin, direction) for uv in (a, b))
+            if abs(end - start) > tolerance:
+                cuts.extend((station - start) / (end - start) for (station, _), _ in boundary
+                            if min(start, end) + tolerance < station < max(start, end) - tolerance)
         cuts = sorted(set(round(t, 10) for t in cuts))
         for lo, hi in zip(cuts, cuts[1:]):
             if hi - lo <= tolerance:
@@ -188,59 +235,28 @@ def project_mesh(faces, view, tolerance=1e-6, feature_edges=None, *, named_point
             mid3 = a3 + (b3 - a3) * ((lo + hi) / 2)
             start, end = a + (b - a) * lo, a + (b - a) * hi
             lines.append({"start": start.tolist(), "end": end.tolist(),
-                          "kind": "dashed" if is_hidden(mid3) else "solid", "role": "answer"})
-    # Coincident front/back edges have a visible representation if either is visible.
+                          "kind": "dashed" if is_hidden(mid3, include_edge_on=True) else "solid", "role": "answer"})
+    # Coincident projected edges can carry different visibility evidence.
     unique = {}
     for line in lines:
-        key = tuple(sorted((tuple(round(c, 6) for c in line["start"]),
-                            tuple(round(c, 6) for c in line["end"]))))
-        if key not in unique or line["kind"] == "solid":
-            unique[key] = line
-    deduped = list(unique.values())
-    solids = [l for l in deduped if l["kind"] == "solid"]
-    if solids:
-        kept = []
-        for l in deduped:
-            if l["kind"] == "dashed":
-                sx, sy = l["start"]
-                ex, ey = l["end"]
-                covered = False
-                for s in solids:
-                    ax, ay = s["start"]
-                    bx, by = s["end"]
-                    dx, dy = bx - ax, by - ay
-                    L2 = dx * dx + dy * dy
-                    if L2 <= 1e-12:
-                        continue
-                    L = math.sqrt(L2)
-                    t1 = ((sx - ax) * dx + (sy - ay) * dy) / L2
-                    t2 = ((ex - ax) * dx + (ey - ay) * dy) / L2
-                    if not (-1e-4 <= t1 <= 1.0 + 1e-4 and -1e-4 <= t2 <= 1.0 + 1e-4):
-                        continue
-                    d1 = abs((sx - ax) * dy - (sy - ay) * dx) / L
-                    d2 = abs((ex - ax) * dy - (ey - ay) * dx) / L
-                    if d1 <= 1e-3 and d2 <= 1e-3:
-                        covered = True
-                        break
-                if covered:
-                    continue
-            kept.append(l)
-        deduped = kept
+        endpoints = tuple(sorted(tuple(round(c, 6) for c in line[key]) for key in ("start", "end")))
+        unique.setdefault((line["kind"], endpoints), line)
     named_points = named_points or {}
     return {
         "points": {name: point[[u, v]].tolist() for name, point in named_points.items()},
+        # Stroke overlap on a collapsed face does not hide the drawn point markers.
         "point_visibility": {name: "hidden" if is_hidden(point) else "visible"
                              for name, point in named_points.items()},
-        "lines": deduped,
+        "lines": list(unique.values()),
     }
 
 
-def classify_line(direction, tolerance=1e-7):
+def classify_line(direction, tolerance=1e-7, *, coordinate_tolerance=0.):
     d = _vec(direction)
     length = np.linalg.norm(d)
     if length <= tolerance:
         raise ValueError("Zero length line")
-    zero = np.abs(d / length) <= tolerance
+    zero = np.abs(d) <= max(tolerance * length, min(coordinate_tolerance, _MAX_SNAP_DIRECTION_ERROR * length))
     if zero[1] and zero[2]:
         return "侧垂线"
     if zero[0] and zero[2]:
@@ -250,9 +266,16 @@ def classify_line(direction, tolerance=1e-7):
     return "水平线" if zero[2] else "正平线" if zero[1] else "侧平线" if zero[0] else "一般位置直线"
 
 
-def classify_plane(points, tolerance=1e-7):
-    n = _normal([_vec(p) for p in points])
+def classify_plane(points, tolerance=1e-7, *, coordinate_tolerance=0.):
+    vertices = [_vec(p) for p in points]
+    n = _normal(vertices)
     zero = np.abs(n) <= tolerance
+    if coordinate_tolerance:
+        dim = int(np.argmax(np.abs(n)))
+        # The spread gate measures raster error. The normal gate protects narrow, inclined faces.
+        if (np.ptp(np.asarray(vertices)[:, dim]) <= coordinate_tolerance
+                and np.linalg.norm(np.delete(n, dim)) <= _MAX_SNAP_DIRECTION_ERROR):
+            zero = np.arange(3) != dim
     if zero[0] and zero[1]:
         return "水平面"
     if zero[0] and zero[2]:
@@ -346,6 +369,14 @@ def profile_intersection(mesh, polygon):
     return [f for part in parts for f in part], _union_features(parts) if parts else []
 
 
+def stabilize_short_miter(miter):
+    """Use exact 45-degree transfer when a short stroke is within raster error."""
+    dx = abs(miter.p2[0] - miter.p1[0])
+    if 0 < dx <= 80 and 0.85 <= miter.slope <= 1.15:
+        return miter.model_copy(update={"slope": 1.})
+    return miter
+
+
 def solve_polyhedron(payload):
     """Project the requested views and classify named features."""
     try:
@@ -368,18 +399,32 @@ def solve_polyhedron(payload):
         if clip_planes or profile:
             named = {name: point for name, point in named.items()
                      if any(np.linalg.norm(point - vertex) <= 1e-7 for vertex in points)}
-        projections = {view: project_mesh(mesh, view, feature_edges=features, named_points=named) for view in views}
-        text = {}
+        projections = {view: project_mesh(mesh, view, feature_edges=features, named_points=named,
+                                          coordinate_tolerance=payload.get("visibility_coordinate_tolerance", 0.))
+                       for view in views}
+        text, text_entities = {}, []
+        coordinate_tolerance = payload.get("classification_coordinate_tolerance", 0.)
         for item in payload.get("classify", []):
             names = item["vertices"]
-            if item["type"] == "plane":
-                text[item["id"]] = classify_plane([vertices[k] for k in names])
-            elif item["type"] == "line":
-                text[item["id"]] = classify_line(_vec(vertices[names[1]]) - _vec(vertices[names[0]]))
+            kind = item["type"]
+            if kind == "plane":
+                answer = classify_plane([vertices[k] for k in names], coordinate_tolerance=coordinate_tolerance)
+            elif kind == "line":
+                answer = classify_line(_vec(vertices[names[1]]) - _vec(vertices[names[0]]),
+                                       coordinate_tolerance=coordinate_tolerance)
             else:
                 raise ValueError("Unknown classification")
+            alias = f"{kind}_{''.join(names).upper()}" if all(
+                len(name) == 1 and name.isascii() and name.isalpha() for name in names) else None
+            slots = tuple(slot for slot in (item.get("id"), item.get("fill_slot")) if slot)
+            if alias:
+                text_entities.append((alias, slots, answer))
+            for slot in slots:
+                text.setdefault(slot, set()).add(answer)
+        text = {slot: next(iter(terms)) for slot, terms in text.items() if len(terms) == 1}
         return result("solved", candidates=[{"points": {f"v{i}": p.tolist() for i, p in enumerate(points)},
-                                             "projections": projections, "text": text}],
+                                             "projections": projections, "text": text,
+                                             "text_entities": text_entities}],
                       steps=[{"action": "recover_finite_faces", "face_count": len(topology)},
                              {"action": "intersect_half_spaces", "planes": clip_planes},
                              {"action": "project_and_split_visibility", "views": views}],

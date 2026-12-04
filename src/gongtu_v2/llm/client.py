@@ -92,17 +92,19 @@ class LLMClient:
     def __init__(self, config: AppConfig, *, openai_client: Any = None):
         self.config = config
         self._openai_client = openai_client
+        self._tier_clients: dict[Tier, Any] = {}
 
-    def _transport(self) -> Any:
-        if self._openai_client is None:
-            if not self.config.llm_api_key:
-                raise RuntimeError("Set LLM_API_KEY or BAILIAN_API_KEY before calling the LLM")
+    def _transport(self, tier: Tier) -> Any:
+        if self._openai_client is not None:
+            return self._openai_client
+        if tier not in self._tier_clients:
+            base_url, api_key = self.config.endpoint_for_tier(tier)
+            if not api_key:
+                raise RuntimeError(f"Set {tier.upper()}_LLM_API_KEY, LLM_API_KEY, or BAILIAN_API_KEY before calling the LLM")
             from openai import OpenAI
 
-            self._openai_client = OpenAI(
-                api_key=self.config.llm_api_key, base_url=self.config.llm_base_url, max_retries=1,
-            )
-        return self._openai_client
+            self._tier_clients[tier] = OpenAI(api_key=api_key, base_url=base_url, max_retries=1)
+        return self._tier_clients[tier]
 
     def call_vision_json(
         self,
@@ -113,6 +115,7 @@ class LLMClient:
         user_text: str,
         images: Sequence[tuple[str, bytes]] = (),
         max_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> LLMResponse:
         """Return a failed record on transport or JSON errors and retain any text and usage."""
         if tier == "fast":
@@ -124,7 +127,7 @@ class LLMClient:
             timeout = self.config.strong_vlm_timeout_s
             level = self.config.strong_vlm_thinking.strip().lower()
             if level in {"off", "false", "none"}:
-                thinking = {"enable_thinking": False}
+                thinking = None
             elif level in _THINKING_BUDGETS:
                 thinking = {"enable_thinking": True, "thinking_budget": _THINKING_BUDGETS[level]}
             else:
@@ -148,16 +151,21 @@ class LLMClient:
         }
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
+        if temperature is not None:
+            kwargs["temperature"] = temperature
+        if thinking is not None:
+            kwargs["extra_body"] = thinking
 
-        create = self._transport().chat.completions.create
+        create = self._transport(tier).chat.completions.create
         started = perf_counter()
         try:
             try:
-                completion = create(**kwargs, extra_body=thinking)
+                completion = create(**kwargs)
             except Exception as exc:
-                if getattr(exc, "status_code", None) != 400:
+                if "extra_body" not in kwargs or getattr(exc, "status_code", None) not in {400, 422}:
                     raise
                 # Some compatible endpoints reject the provider-specific thinking fields.
+                del kwargs["extra_body"]
                 completion = create(**kwargs)
         except Exception as exc:
             status = getattr(exc, "status_code", None)

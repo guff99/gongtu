@@ -20,10 +20,20 @@ such as range, len, min, max, abs, and enumerate. No other imports, I/O, introsp
 execution, or attributes beginning with _ (including dunder attributes). Do not access .wrapped.
 Keep source at most 32 KiB and within 2500 AST nodes.
 
-Required JSON keys: cadquery_code (complete Python source as an escaped JSON string), source_mode
+For a full draft, return cadquery_code (complete Python source as an escaped JSON string), source_mode
 ("dimensioned" if dimensions determine scale, otherwise "proportional"), assumptions (array of
 strings documenting inferred proportions or features), symmetry_axis_y0 (boolean), and
-feature_summary (string describing the modeled features)."""
+feature_summary (concise shape analysis covering the base profile, main dimensions, and each
+cut, hole, boss or step and how it explains the views).
+
+When possible, define build_base_envelope() for the stock and outer silhouette, and
+apply_features(base) for the subsequent geometry operations. Keep both at module scope with
+their dependencies inside the functions and any permitted imports at module scope. Use the
+entry point def build_model(): return apply_features(build_base_envelope()).
+Verification diagnostics use blue for missed ink, red for extra projected ink, and amber
+for visible/hidden polarity flips. A later patch_features round can preserve the base source.
+An optional alignment guide uses cyan dots for shared projection coordinates and yellow bands
+for suspected omitted strokes. Treat these marks as alignment hints and check the original ink."""
 
 
 def _layout_context(layout: ProblemViewLayout) -> str:
@@ -108,6 +118,21 @@ observed geometry and explicit constraints. Do not infer physical scale from DPI
     )
 
 
+def build_descriptive_som_prompt(manifest: dict[str, dict[str, list[float]]]) -> str:
+    """Provide view-scoped multiple-choice IDs for the second drawing image."""
+    return (
+        "The second image shows pure two-digit geometric candidate marks. The dot identifies the "
+        "exact point. IDs repeat between views, so use the ID only in its listed view. For every "
+        "printed anchor, return up to three candidate_ids in descending order, with parallel "
+        "candidate_probs from 0 to 1. If no mark matches, supply only approx_px. Report "
+        "hidden_bracket independently of the selected ID. Report topology_edges for observed "
+        "ink connections, collinear_triples in printed order, and geometry_priors for explicitly "
+        "stated line or plane types. Do not emit unprinted target endpoint projections as anchors. "
+        "List explicitly missing label/view pairs under unobserved_projections.\n"
+        f"View-scoped candidate pixels: {json.dumps(manifest, separators=(',', ':'))}"
+    )
+
+
 def build_solid_draft_prompts(
     decision: RouteDecision, layout: ProblemViewLayout,
 ) -> tuple[str, str]:
@@ -132,7 +157,20 @@ Honor printed dimensions when available. Record proportional assumptions otherwi
 
 def build_solid_refinement_prompts(
     decision: RouteDecision, previous_code: str, error_or_report: str, round_index: int,
+    *,
+    patch_mode: str = "full",
+    feature_summary: str = "",
 ) -> tuple[str, str]:
+    if patch_mode == "patch_features":
+        revision = (
+            'The host has locked build_base_envelope(). Return "patch_mode": "patch_features" and '
+            '"feature_patch_code" containing only def apply_features(base) and its body. '
+            "Use the supplied base and its available imports, then return the refined solid. "
+            "The host retains the imports and envelope and supplies build_model(). "
+            "The feature_patch_code field replaces cadquery_code for this response."
+        )
+    else:
+        revision = 'Return "patch_mode": "full" and the complete revised cadquery_code.'
     system = f"""Use Ortho2CAD inference-time self-refinement to revise a CadQuery model.
 {_JSON_ONLY}
 {_SOLID_RULES}
@@ -142,11 +180,11 @@ If the draft JSON was invalid, restore a valid payload and complete executable c
 Visual Comparison Guide
 When provided, each aligned 3-panel comparison board reads left to right:
 TARGET is the original drawing; GENERATED is the current 3D model's HLR (hidden-line removal)
-projection, with hidden edges dashed; DIFF shows GREEN=matched, THICK MAGENTA=EXTRA unsupported
-projected edges to remove or trim, and THICK BLUE=MISSED original edges to add or adjust.
-In the separate full-sheet Diagnostic overlay, blue marks original ink and red marks the HLR
-projection. Unsupported red edges are candidates for correction. For partially known views,
-explain the printed edges and retain plausible geometry where the drawing leaves gaps.
+projection, with hidden edges dashed. DIFF and the full-sheet Diagnostic overlay use
+BLUE=MISSED original ink to add or adjust, RED=EXTRA unsupported projection to remove or trim,
+and AMBER=POLARITY FLIP between solid and dashed. For amber edges, correct the geometry or
+occlusion that determines visibility. For partially known views, explain the printed edges
+and retain plausible geometry where the drawing leaves gaps.
 
 1. Visual Audit
 Compare TARGET against GENERATED across every known view. Use DIFF, the bidirectional Chamfer
@@ -157,13 +195,16 @@ Link each discrepancy to its likely geometric cause and specify the exact CadQue
 dimension, cut, or placement to change. Return the concise plan in the optional JSON string
 field "refinement_plan".
 3. Surgical Code Revision
-Patch the previous code to resolve every unsupported RED/MAGENTA edge and missed BLUE edge
-while preserving matched GREEN features across views. Return the complete revised cadquery_code."""
+Revise the supplied code to resolve localized differences and preserve passed views and aligned
+outer contours. Update feature_summary to explain the revised shape.
+{revision}"""
     return system, (
         f"Refinement round {round_index}\n"
+        f"Requested patch_mode: {patch_mode}\n"
         f"Route decision and subtasks:\n{decision.model_dump_json()}\n"
         f"Chamfer or sandbox report:\n{error_or_report}\n"
+        f"Best candidate feature_summary:\n{feature_summary or 'Unavailable'}\n"
         f"Previous CadQuery source:\n{previous_code}\n\n"
         "Audit the available views, diagnose each discrepancy, and apply the smallest needed CadQuery edits. "
-        "Return the full revised cadquery_code and include a concise refinement_plan when available."
+        f"{revision} Include a concise refinement_plan when available."
     )

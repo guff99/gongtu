@@ -1,0 +1,39 @@
+# Run from the repo root with ms-swift 4.x:
+# swift rlhf training/configs/grpo_mi300x.yaml --adapters <sft-v1-checkpoint> --ref_adapters <sft-v1-checkpoint>
+# Native PyTorch fallback: append --use_vllm false if ROCm vLLM fails.
+ENV:
+  MAX_PIXELS: '1048576'
+model: Qwen/Qwen3-VL-8B-Instruct
+dataset:
+  - outputs/p2_04_train/grpo.jsonl
+output_dir: outputs/grpo-mi300x
+rlhf_type: grpo
+tuner_type: lora
+target_modules:
+  - all-linear
+freeze_vit: true
+freeze_aligner: false
+lora_rank: 64
+lora_alpha: 128
+torch_dtype: bfloat16
+bf16: true
+attn_impl: flash_attn
+remove_unused_columns: false
+max_length: 12288
+max_completion_length: 2048
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+num_train_epochs: 1
+learning_rate: 0.000005
+num_generations: 4
+external_plugins:
+  - training/reward_occt.py
+reward_funcs:
+  - occt_geometry
+use_vllm: true
+vllm_mode: colocate
+vllm_gpu_memory_utilization: 0.40
+logging_steps: 5
+save_steps: 500
+report_to: none

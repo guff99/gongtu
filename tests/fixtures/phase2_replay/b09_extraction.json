@@ -1,0 +1,348 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_blind18/b09/solution.json",
+    "sha256": "e1d8ba0b664e0f5f11da70a4966a96734a543ee825f8125de4553b1cbd9303d5",
+    "status": "invalid_input",
+    "reason": "Cone length needs an observed base station, rim or printed base segment"
+  },
+  "problem_path": "data/eval/blind_18/b09/problem.png",
+  "problem_sha256": "e2be01fb52fcd773520ddf451b576cd741571feb9232431799ebb6b4b10ab0a6",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.93,
+    "given_views": [
+      "front",
+      "top"
+    ],
+    "target_views": [
+      "top",
+      "left"
+    ],
+    "partial_known_views": [
+      "top"
+    ],
+    "subtask_specs": [
+      {
+        "id": "KL_top",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "KL",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Complete the top (horizontal) projection of segment KL lying on the front half of the cone surface, using auxiliary circle/generator construction from k' and l'; visible."
+      },
+      {
+        "id": "LM_top",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "LM",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Complete the top projection of segment LM on the rear half cone surface from l' and (m'); hidden (dashed) in top view."
+      },
+      {
+        "id": "KLM_left",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "K-L-M",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Construct the left (side) projection of the polyline K-L-M via the 45° transfer line, placing k'', l'' (on contour generator) and m''."
+      },
+      {
+        "id": "vis_top",
+        "kind": "visibility",
+        "target_view": "top",
+        "object_id": "K-L-M",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "Judge visibility in top view: KL on front half visible, LM on rear half hidden."
+      },
+      {
+        "id": "vis_left",
+        "kind": "visibility",
+        "target_view": "left",
+        "object_id": "K-L-M",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "Judge visibility of KL and LM in the left view relative to the side contour generator through L."
+      }
+    ],
+    "problem_summary": "Given the front projection of polyline K-L-M on a cone surface (KL on front half, LM on rear half, L on the contour generator), complete its top and left projections with correct visibility.",
+    "reason": "Printed instruction asks for named cone-surface points/polyline K-L-M projections (q04 type), not solid view completion; front given fully, top given only as base circle (partial), left empty target."
+  },
+  "extracted_payload": {
+    "operation": "cone_surface_projection",
+    "anchors": [
+      {
+        "id": "S_front",
+        "label": "S",
+        "view": "front",
+        "approx_px": [
+          374.99,
+          135.31
+        ],
+        "candidate_ids": [
+          "03"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "C_front",
+        "label": "C",
+        "view": "front",
+        "approx_px": [
+          374.5,
+          526.0
+        ],
+        "candidate_ids": [
+          "11"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "axis_point",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "BL_front",
+        "label": "BL",
+        "view": "front",
+        "approx_px": [
+          205.64,
+          526.0
+        ],
+        "candidate_ids": [
+          "10"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "BR_front",
+        "label": "BR",
+        "view": "front",
+        "approx_px": [
+          544.31,
+          526.0
+        ],
+        "candidate_ids": [
+          "09"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "K_front",
+        "label": "K",
+        "view": "front",
+        "approx_px": [
+          352.0,
+          216.0
+        ],
+        "candidate_ids": [
+          "17",
+          "06",
+          "01"
+        ],
+        "candidate_probs": [
+          0.8,
+          0.1,
+          0.05
+        ],
+        "kind": "isolated_point",
+        "object_id": "KL",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "L_front",
+        "label": "L",
+        "view": "front",
+        "approx_px": [
+          457.42,
+          325.5
+        ],
+        "candidate_ids": [
+          "02",
+          "14"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.05
+        ],
+        "kind": "isolated_point",
+        "object_id": "LM",
+        "hidden_bracket": false,
+        "radius_hint_px": null
+      },
+      {
+        "id": "M_front",
+        "label": "M",
+        "view": "front",
+        "approx_px": [
+          301.0,
+          435.0
+        ],
+        "candidate_ids": [
+          "25"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "isolated_point",
+        "object_id": "LM",
+        "hidden_bracket": true,
+        "radius_hint_px": null
+      },
+      {
+        "id": "C_top",
+        "label": "C",
+        "view": "top",
+        "approx_px": [
+          374.91,
+          749.08
+        ],
+        "candidate_ids": [
+          "01",
+          "20",
+          "22"
+        ],
+        "candidate_probs": [
+          0.85,
+          0.08,
+          0.04
+        ],
+        "kind": "circle_center",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": 169
+      }
+    ],
+    "constraints": {
+      "cone": {
+        "apex": "S",
+        "base_center": "C",
+        "rim": [
+          "BL",
+          "BR"
+        ],
+        "axis_direction": "+z"
+      },
+      "polyline": {
+        "points": [
+          "K",
+          "L",
+          "M"
+        ],
+        "branches": [
+          {
+            "segment": [
+              "K",
+              "L"
+            ],
+            "surface_half": "front",
+            "front_branch": 1,
+            "visible_top": true
+          },
+          {
+            "segment": [
+              "L",
+              "M"
+            ],
+            "surface_half": "rear",
+            "front_branch": -1,
+            "visible_top": false
+          }
+        ],
+        "contour_point": "L"
+      }
+    },
+    "source_mode": "proportional",
+    "assumptions": [
+      "First-angle projection; top view placed below front view.",
+      "Base circle radius taken from observed top circle (~169 px).",
+      "L lies on the right contour generator in the front view.",
+      "(m') bracketed label denotes hidden rear-half surface point M."
+    ],
+    "topology_edges": [
+      [
+        "S",
+        "BL"
+      ],
+      [
+        "S",
+        "BR"
+      ],
+      [
+        "BL",
+        "BR"
+      ],
+      [
+        "K",
+        "L"
+      ],
+      [
+        "L",
+        "M"
+      ]
+    ],
+    "collinear_triples": [
+      [
+        "S",
+        "C",
+        "C"
+      ]
+    ],
+    "geometry_priors": [],
+    "unobserved_projections": [
+      {
+        "label": "K",
+        "view": "top"
+      },
+      {
+        "label": "L",
+        "view": "top"
+      },
+      {
+        "label": "M",
+        "view": "top"
+      },
+      {
+        "label": "K",
+        "view": "left"
+      },
+      {
+        "label": "L",
+        "view": "left"
+      },
+      {
+        "label": "M",
+        "view": "left"
+      }
+    ]
+  }
+}

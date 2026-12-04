@@ -1,0 +1,234 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_final17/q10/solution.json",
+    "sha256": "ffebd087cb00e9121cacca60225c2c46e68b35804b4865cf58065d8ffbfac134",
+    "status": "invalid_input",
+    "reason": "Coplanar completion requires projected points outside plane_points"
+  },
+  "problem_path": "data/eval/final_exam/batch-2026-10-24/Screenshot_2026-10-24-15-32-46-990_com.tencent.mm.jpg",
+  "problem_sha256": "33f638b692409b2923cdff71864f7b15b3adf29fb96c27dd6e451aba3455a3f8",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.93,
+    "given_views": [
+      "front",
+      "top"
+    ],
+    "target_views": [
+      "top"
+    ],
+    "partial_known_views": [
+      "top"
+    ],
+    "subtask_specs": [
+      {
+        "id": "s1",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "ABCD",
+        "fill_slot": null,
+        "method": "comprehensive",
+        "trace_required": true,
+        "description": "Complete the horizontal (top) projection of plane ABCD: use the given frontal projection a'b'c'd' and the partial top projection (points a, b, c, d with edge dc and left/right edges partly drawn, dashed construction line on bc side) to determine and draw the full planar figure abcd in the top view."
+      }
+    ],
+    "problem_summary": "完成平面 ABCD 的水平投影（12分）。已给正面投影 a'b'c'd'（带凹口的多边形）及部分水平投影，需补全水平投影。",
+    "reason": "Printed instruction asks to complete the horizontal projection of a named plane ABCD, a named plane construction task; front view fully given and top view partially given as completion target, matching descriptive_geometry rather than solid orthographic views."
+  },
+  "extracted_payload": {
+    "operation": "coplanar_completion",
+    "source_mode": "proportional",
+    "anchors": [
+      {
+        "id": "f_A",
+        "label": "A",
+        "view": "front",
+        "approx_px": [
+          300.0,
+          188.1
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "01",
+          "37",
+          "36"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.03,
+          0.02
+        ]
+      },
+      {
+        "id": "f_B",
+        "label": "B",
+        "view": "front",
+        "approx_px": [
+          960.2,
+          188.1
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "03",
+          "40",
+          "39"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.03,
+          0.02
+        ]
+      },
+      {
+        "id": "f_C",
+        "label": "C",
+        "view": "front",
+        "approx_px": [
+          960.0,
+          1010.0
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [],
+        "candidate_probs": []
+      },
+      {
+        "id": "f_D",
+        "label": "D",
+        "view": "front",
+        "approx_px": [
+          300.0,
+          1010.0
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [],
+        "candidate_probs": []
+      },
+      {
+        "id": "t_A",
+        "label": "A",
+        "view": "top",
+        "approx_px": [
+          300.3,
+          1847.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "17"
+        ],
+        "candidate_probs": [
+          0.97
+        ]
+      },
+      {
+        "id": "t_B",
+        "label": "B",
+        "view": "top",
+        "approx_px": [
+          960.4,
+          1847.5
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "18",
+          "16"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.03
+        ]
+      },
+      {
+        "id": "t_C",
+        "label": "C",
+        "view": "top",
+        "approx_px": [
+          959.0,
+          1137.6
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "02",
+          "14"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.05
+        ]
+      },
+      {
+        "id": "t_D",
+        "label": "D",
+        "view": "top",
+        "approx_px": [
+          296.8,
+          1137.6
+        ],
+        "kind": "vertex",
+        "object_id": "ABCD",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "01",
+          "09"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.05
+        ]
+      }
+    ],
+    "constraints": {
+      "plane_points": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "contour": [
+        "A",
+        "B",
+        "C",
+        "D"
+      ],
+      "target_view": "top"
+    },
+    "topology_edges": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "C"
+      ],
+      [
+        "C",
+        "D"
+      ],
+      [
+        "D",
+        "A"
+      ]
+    ],
+    "collinear_triples": [],
+    "geometry_priors": [],
+    "unobserved_projections": [],
+    "assumptions": [
+      "Frontal projection a'b'c'd' is a notched polygon whose four outer corners carry the printed labels A,B,C,D; the notch corners are unprinted and omitted.",
+      "Top view shows solid edges dc, da (left) and ab with the bc side drawn as a dashed construction line to be completed."
+    ]
+  }
+}

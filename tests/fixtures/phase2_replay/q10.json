@@ -1,0 +1,20 @@
+{
+  "archive": {"path":"outputs/phase2_tier2_final17/q10/solution.json","sha256":"f668d953cd0979873f160fc333a93fc03c0b9d60e85a414eb0d9af65d8f92360","status":"invalid_input","reason":"Coplanar completion requires projected points outside plane_points"},
+  "anchors": [
+    {"id":"Af","label":"A","view":"front","raw_px":[300.0,188.0],"snapped_px":[300.15871217748986,188.10549143577288],"snap_delta_px":0.1905728162802761,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"At","label":"A","view":"top","raw_px":[300.0,1847.0],"snapped_px":[300.15871217748986,1847.2916614522471],"snap_delta_px":0.33204812604572215,"status":"snapped","feature_kind":"endpoint","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Bf","label":"B","view":"front","raw_px":[960.0,188.0],"snapped_px":[960.2914488630797,188.08042164262136],"snap_delta_px":0.30234100018419674,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Bt","label":"B","view":"top","raw_px":[960.0,1847.0],"snapped_px":[960.2914488630797,1847.4477409681263],"snap_delta_px":0.5342419061896008,"status":"snapped","feature_kind":"endpoint","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Cf","label":"C","view":"front","raw_px":[960.0,1010.0],"snapped_px":[959.654633475232,1074.0322433910983],"snap_delta_px":64.03317477474688,"status":"snapped","feature_kind":"axis_point","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Ct","label":"C","view":"top","raw_px":[960.0,1138.0],"snapped_px":[959.654633475232,1137.6018343756898],"snap_delta_px":0.5270805449005405,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Df","label":"D","view":"front","raw_px":[300.0,1010.0],"snapped_px":[298.1028990883123,1073.9677533471638],"snap_delta_px":63.99587846223156,"status":"snapped","feature_kind":"axis_point","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Dt","label":"D","view":"top","raw_px":[297.0,1138.0],"snapped_px":[298.1028990883123,1137.5172200162417],"snap_delta_px":1.2039364234534093,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null}
+  ],
+  "route_decision": {"route":"descriptive_geometry","confidence":0.9,"given_views":["front","top"],"target_views":["top"],"partial_known_views":["top"],"subtask_specs":[{"id":"s1","kind":"geometry","target_view":"top","object_id":"ABCD","fill_slot":null,"method":null,"trace_required":true,"description":"Complete the horizontal (top) projection of plane ABCD: determine the missing interior outline from the front projection a'b'c'd' using point-on-plane construction lines and vertical projectors, retaining construction traces."}],"problem_summary":"完成平面ABCD的水平投影（12分）：正面投影a'b'c'd'完整给出，水平投影仅给出外框abcd及部分边线，需补全平面ABCD的水平投影。","reason":"Printed instruction asks to complete the horizontal projection of a named plane ABCD with labeled vertex projections (a',b',c',d' / a,b,c,d), a named plane construction task rather than solid view completion; front view fully given, top view partially given and targeted for completion."},
+  "stage": "assembly",
+  "operation": "coplanar_completion",
+  "constraints": {"plane_points":["A","B","C","D"],"contour":["A","B","C","D"]},
+  "frames": {"front":{"origin":[290.0,1074.0],"scale_x":1.0,"scale_y":-1.0,"matrix":null,"anisotropic_scan_ratio":1.0,"mode":"similarity"},"top":{"origin":[290.0,1074.0],"scale_x":1.0,"scale_y":-1.0,"matrix":null,"anisotropic_scan_ratio":1.0,"mode":"similarity"},"left":{"origin":[1056.4,1074.0],"scale_x":1.0,"scale_y":-1.0,"matrix":null,"anisotropic_scan_ratio":1.0,"mode":"similarity"}},
+  "source_mode": "proportional",
+  "assumptions": []
+}

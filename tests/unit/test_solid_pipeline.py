@@ -27,6 +27,7 @@ def build_model():
 '''
 BAD_SYNTAX = "def build_model(): ("
 DEFAULT_ASSUMPTION = "Nominal millimetre scale inferred proportionally from orthographic views."
+GUIDE_CAPTION = "Alignment guide: cyan projection lines, yellow suspected omitted strokes"
 
 
 def _box_problem(*, partial_front=False):
@@ -90,6 +91,8 @@ def _client(*drafts):
 def test_first_draft_passes_and_exports_verified_step_and_mesh(tmp_path):
     image, loaded, decision = _box_problem()
     client = _client(BOX)
+    original_gray = loaded.gray.copy()
+    original_mask = loaded.clean_binary_mask.copy()
     result, mesh, records = solve_solid_problem(image, loaded, decision, client, out_dir=tmp_path / "artifacts")
 
     assert result.status is SolveStatus.CANDIDATE_CONSISTENT, result.reason
@@ -102,11 +105,18 @@ def test_first_draft_passes_and_exports_verified_step_and_mesh(tmp_path):
     client.call_vision_json.assert_called_once()
     images = client.call_vision_json.call_args.kwargs["images"]
     assert images[0][1] == image
-    assert len(images) == 3
-    for (label, png), view, region in zip(images[1:], decision.given_views, loaded.layout.view_regions):
+    assert len(images) == 4
+    for (label, png), view, region in zip(images[1:3], decision.given_views, loaded.layout.view_regions):
         assert label.startswith(view) and "width/height" in label
         crop = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
         np.testing.assert_array_equal(crop, loaded.view_crops[region.id])
+    guide_caption, guide_png = images[3]
+    assert guide_caption == GUIDE_CAPTION
+    guide = cv2.imdecode(np.frombuffer(guide_png, np.uint8), cv2.IMREAD_COLOR)
+    assert guide.shape == (*original_gray.shape, 3)
+    assert np.any(np.all(guide == (255, 255, 100), axis=-1))
+    np.testing.assert_array_equal(loaded.gray, original_gray)
+    np.testing.assert_array_equal(loaded.clean_binary_mask, original_mask)
 
     candidate, = result.candidates
     assert set(candidate.projections) == {"front", "top", "left", "iso"}
@@ -139,16 +149,20 @@ def test_syntax_rejection_is_fed_back_before_corrected_model_passes():
     refinement = client.call_vision_json.call_args.kwargs
     assert BAD_SYNTAX in refinement["user_text"]
     assert "sandbox_rejected" in refinement["user_text"]
-    assert len(refinement["images"]) == 2
-    assert all("view crop" in caption for caption, _ in refinement["images"])
+    assert len(refinement["images"]) == 3
+    assert all("view crop" in caption for caption, _ in refinement["images"][:2])
+    guide = refinement["images"][2]
+    assert guide[0] == GUIDE_CAPTION
+    assert guide == client.call_vision_json.call_args_list[0].kwargs["images"][-1]
     assert "fix that error before interpreting any overlay" in refinement["system_prompt"]
 
 
-@pytest.mark.parametrize("save_overlay", [False, True])
-def test_chamfer_failure_feeds_red_blue_overlay_to_corrected_model(tmp_path, save_overlay):
+@pytest.mark.parametrize(("save_overlay", "enable_guide_overlay"), [(False, False), (True, True)])
+def test_chamfer_failure_feeds_red_blue_overlay_to_corrected_model(tmp_path, save_overlay, enable_guide_overlay):
     image, loaded, decision = _box_problem()
     plan = "Restore rectangular outlines with a 20 x 16 x 12 box."
     client = _client(WRONG_CYLINDER, {"cadquery_code": BOX, "refinement_plan": plan})
+    client.config.enable_guide_overlay = enable_guide_overlay
     result, _, _ = solve_solid_problem(
         image, loaded, decision, client, out_dir=tmp_path if save_overlay else None,
         max_refinement_rounds=1, export_artifacts=False,
@@ -165,18 +179,23 @@ def test_chamfer_failure_feeds_red_blue_overlay_to_corrected_model(tmp_path, sav
     assert failed["reason"] in refinement["user_text"] and "mismatch:" in failed["reason"]
     for phrase in ("Ortho2CAD", "Visual Audit", "Discrepancy Diagnosis & Refinement Plan",
                    "Surgical Code Revision", "quadrant mismatch", '"refinement_plan"',
-                   "TARGET", "GENERATED", "DIFF", "GREEN=matched", "THICK MAGENTA=EXTRA",
-                   "THICK BLUE=MISSED"):
+                   "TARGET", "GENERATED", "DIFF", "BLUE=MISSED", "RED=EXTRA",
+                   "AMBER=POLARITY FLIP"):
         assert phrase in refinement["system_prompt"]
-    assert len(refinement["images"]) == 3
+    assert len(refinement["images"]) == 3 + int(enable_guide_overlay)
     for (caption, board_png), view in zip(refinement["images"][:2], decision.given_views):
         assert f"3-panel comparison for {view.upper()}" in caption
+        assert "DIFF blue missed, red extra, amber polarity flip" in caption
         board = cv2.imdecode(np.frombuffer(board_png, np.uint8), cv2.IMREAD_COLOR)
         assert board.shape[1] > 2.5 * board.shape[0]
         if save_overlay:
             assert (tmp_path / f"comparison_round_0_{view}.png").read_bytes() == board_png
-    caption, png = refinement["images"][-1]
-    assert caption == "Diagnostic overlay: blue original ink, red HLR projection"
+    caption, png = refinement["images"][2]
+    assert caption == "Diagnostic overlay: blue missed, red extra, amber polarity flip"
+    if enable_guide_overlay:
+        guide = refinement["images"][3]
+        assert guide[0] == GUIDE_CAPTION
+        assert guide == client.call_vision_json.call_args_list[0].kwargs["images"][-1]
     overlay = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
     assert np.any(np.all(overlay == (220, 90, 40), axis=-1))
     assert np.any(np.all(overlay == (40, 40, 230), axis=-1))

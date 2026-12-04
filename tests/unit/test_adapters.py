@@ -427,9 +427,10 @@ def test_benchmark_submission_and_read_only_scoring(tmp_path):
     assert answer["q14-1"]["render_frame"] == frame.to_grading_dict()
     assert answer["q14-1"]["points"][0]["y"] == 14
     assert second["q01-2"] == {"terms": ["wrong"]}
-    assert answer["q04-1"]["points"][0]["label"] == "A"
+    assert answer["q04-1"]["points"][0]["label"] == "a"
     assert [p["label"] for p in answer["q08-pre-1"]["points"]] == ["front", "left", "top"]
     assert answer["q13-4"]["projections"]["top"]["render_frame"] == frame.to_grading_dict()
+    assert answer["q13-4"]["projections"]["top"]["point_visibility"] == {"(i)": "hidden"}
     entities = answer["q13-5"]["steps"][0]["entities"]
     assert entities[0]["coordinates"] == [[10, 20], [12, 14]]
     assert entities[1]["coordinates"] == [[5, 6], [7, 8]]

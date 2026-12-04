@@ -1,0 +1,29 @@
+# Run on one MI300X from the repo root with ms-swift 4.x.
+# v0: override --dataset with the draft-only JSONL and --num_train_epochs 1.
+# v1: use the prepared 70% draft / 30% refinement mixture for two epochs.
+ENV:
+  MAX_PIXELS: '1048576'
+model: Qwen/Qwen3-VL-8B-Instruct
+dataset:
+  - outputs/p2_04_train/sft_mixed.jsonl
+output_dir: outputs/sft-full-mi300x
+tuner_type: lora
+target_modules:
+  - all-linear
+freeze_vit: true
+freeze_aligner: false
+lora_rank: 64
+lora_alpha: 128
+torch_dtype: bfloat16
+bf16: true
+attn_impl: flash_attn
+max_length: 12288
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+loss_scale: last_round
+num_train_epochs: 2
+learning_rate: 0.0001
+logging_steps: 10
+save_steps: 500
+report_to: none

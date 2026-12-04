@@ -101,7 +101,8 @@ def test_preprocess_deskew_is_opt_in():
     slanted = np.asarray(Image.fromarray(gray).rotate(8, expand=True, fillcolor=255))
     data = png_bytes(slanted)
     assert preprocess(data).angle == 0
-    assert preprocess(data, enable_deskew=True).angle == pytest.approx(-8, abs=.5)
+    # The legacy flag is accepted, but deskew now belongs to vision.deskew.
+    assert preprocess(data, enable_deskew=True).angle == 0
 
 
 def test_stacked_split_round_trips_to_legacy_schema(tmp_path):

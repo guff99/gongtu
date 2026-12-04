@@ -41,11 +41,12 @@ class Drawing:
                 "object_id": object_id, "hidden_bracket": hidden,
             })
 
-    def solve(self, operation, constraints, *, decision=None, **extraction_fields):
+    def solve(self, operation, constraints, *, decision=None, expected_attempts=1, **extraction_fields):
         return self.call({"operation": operation, "anchors": self.anchors,
-                          "constraints": constraints, **extraction_fields}, decision=decision)
+                          "constraints": constraints, **extraction_fields}, decision=decision,
+                         expected_attempts=expected_attempts)
 
-    def call(self, extracted, *, decision=None, success=True, missing_response=False):
+    def call(self, extracted, *, decision=None, success=True, missing_response=False, expected_attempts=1):
         gray = 255 - self.mask
         image = BytesIO()
         Image.fromarray(gray).save(image, "PNG")
@@ -57,16 +58,17 @@ class Drawing:
         client.call_vision_json.return_value = (None if missing_response else
                                                LLMResponse(text="", parsed_json=extracted, record=record))
         result, calls = solve_descriptive_problem(image.getvalue(), loaded, decision, client)
-        client.call_vision_json.assert_called_once()
-        request = client.call_vision_json.call_args.kwargs
-        assert request["stage"] == "descriptive_anchors" and request["tier"] == "fast"
-        assert "constraints is an object" in request["system_prompt"]
-        assert "original, unpadded image" in request["user_text"]
-        original, grid = request["images"]
-        assert original[1] == image.getvalue()
-        with Image.open(BytesIO(grid[1])) as gridded:
-            assert gridded.width > self.layout.width and gridded.height > self.layout.height
-        assert calls == ([] if missing_response else [record])
+        assert client.call_vision_json.call_count == expected_attempts
+        for call in client.call_vision_json.call_args_list:
+            request = call.kwargs
+            assert request["stage"] == "descriptive_anchors" and request["tier"] == "fast"
+            assert "constraints is an object" in request["system_prompt"]
+            assert "original, unpadded image" in request["user_text"]
+            original, grid = request["images"]
+            assert original[1] == image.getvalue()
+            with Image.open(BytesIO(grid[1])) as gridded:
+                assert gridded.width > self.layout.width and gridded.height > self.layout.height
+        assert calls == ([] if missing_response else [record] * expected_attempts)
         assert result.validation["llm_calls"] == [call.model_dump() for call in calls]
         assert result.route_decision == decision
         return result
@@ -245,7 +247,7 @@ def test_equal_lines_preserves_underdetermination_of_partial_endpoints():
     drawing.point("B", (-100, -50, 45))
     drawing.point("C", (-130, -60, 25), views=("front",))
     drawing.point("D", (-130, -30, 65), views=("top",))
-    result = drawing.solve("equal_length_intersecting_lines", {})
+    result = drawing.solve("equal_length_intersecting_lines", {}, expected_attempts=2)
     assert result.status == SolveStatus.UNDERDETERMINED, result.reason
     assert result.validation["intersection"] == [-130, -50, 45]
 
@@ -264,7 +266,7 @@ def test_equilateral_honors_requested_method_and_keeps_both_branches():
 def test_shared_axis_conflict_stops_before_solving():
     drawing = Drawing()
     drawing.point("C", (-119.5, -40, 80), x_offsets={"top": 15})
-    result = drawing.solve("line_through_point_transversal", {})
+    result = drawing.solve("line_through_point_transversal", {}, expected_attempts=2)
     assert result.status == SolveStatus.CALIBRATION_CONFLICT
     assert result.candidates == []
     assert result.validation["alignment"]["ok"] is False
@@ -275,19 +277,20 @@ def test_missing_local_feature_stays_unconfirmed():
     drawing = Drawing()
     drawing.point("A", (-140, -80, 20), views=("front",))
     drawing.mask.fill(0)
-    result = drawing.solve("line_through_point_transversal", {})
+    result = drawing.solve("line_through_point_transversal", {}, expected_attempts=2)
     assert result.status == SolveStatus.CALIBRATION_CONFLICT
     assert result.candidates == []
     assert result.validation["snap_summary"]["unconfirmed_ids"] == ["A:A:front"]
 
 
-@pytest.mark.parametrize("extracted, success, missing_response", [
-    (None, True, True), (None, True, False), (None, False, False),
-    ({"operation": "unknown", "anchors": []}, True, False),
-    ({"operation": "cone_surface_projection"}, True, False),
+@pytest.mark.parametrize("extracted, success, missing_response, expected_attempts", [
+    (None, True, True, 1), (None, True, False, 2), (None, False, False, 1),
+    ({"operation": "unknown", "anchors": []}, True, False, 2),
+    ({"operation": "cone_surface_projection"}, True, False, 2),
 ])
-def test_invalid_or_missing_vlm_output(extracted, success, missing_response):
-    result = Drawing().call(extracted, success=success, missing_response=missing_response)
+def test_invalid_or_missing_vlm_output(extracted, success, missing_response, expected_attempts):
+    result = Drawing().call(extracted, success=success, missing_response=missing_response,
+                            expected_attempts=expected_attempts)
     assert result.status == SolveStatus.INVALID_INPUT
     assert result.candidates == []
     assert result.reason

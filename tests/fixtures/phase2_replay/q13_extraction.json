@@ -1,0 +1,187 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_final17/q13/solution.json",
+    "sha256": "45bf70bd2eb646a5a78d5cfced50a9bbbb70d1a7015bf0a6a9b01e2c18cdb7fd",
+    "status": "invalid_input",
+    "reason": "'view'"
+  },
+  "problem_path": "data/eval/final_exam/batch-2026-10-24/Screenshot_2026-10-24-15-33-19-109_com.tencent.mm - 副本.jpg",
+  "problem_sha256": "a98175f97643765f3b69ba0cae53f10ef57f956600a85472596db5bca5c5628e",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.9,
+    "given_views": [
+      "front",
+      "top"
+    ],
+    "target_views": [
+      "left"
+    ],
+    "partial_known_views": [],
+    "subtask_specs": [
+      {
+        "id": "s1",
+        "kind": "geometry",
+        "target_view": null,
+        "object_id": "intersection_line",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Find the intersection line of the horizontal plane and the frontal-perpendicular (正垂) plane from the given front and top projections."
+      },
+      {
+        "id": "s2",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "third_projection",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Construct the third (side/left) projection of the planes and their intersection line, retaining construction traces."
+      },
+      {
+        "id": "s3",
+        "kind": "visibility",
+        "target_view": "left",
+        "object_id": "intersection_line",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "Indicate visibility of the lines in the third projection."
+      }
+    ],
+    "problem_summary": "A horizontal plane and a frontal-perpendicular plane intersect; find their intersection line, draw the third-plane (side) projection, and mark visibility, keeping construction traces.",
+    "reason": "Printed instructions request named plane intersection, third-plane projection and visibility with retained construction traces — a descriptive-geometry plane/line construction task, not solid orthographic completion or a mechanical part drawing. Front (r01) and top (r02) are given; the side/left view is the target."
+  },
+  "extracted_payload": {
+    "operation": "plane_intersection",
+    "source_mode": "proportional",
+    "anchors": [
+      {
+        "id": "f_a",
+        "label": "A",
+        "view": "front",
+        "approx_px": [
+          264,
+          508
+        ],
+        "candidate_ids": [
+          "15"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "frontal_plane",
+        "hidden_bracket": false
+      },
+      {
+        "id": "f_b",
+        "label": "B",
+        "view": "front",
+        "approx_px": [
+          603,
+          261
+        ],
+        "candidate_ids": [
+          "16"
+        ],
+        "candidate_probs": [
+          0.9
+        ],
+        "kind": "endpoint",
+        "object_id": "frontal_plane",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_a",
+        "label": "A",
+        "view": "top",
+        "approx_px": [
+          264,
+          846
+        ],
+        "candidate_ids": [
+          "14"
+        ],
+        "candidate_probs": [
+          0.85
+        ],
+        "kind": "endpoint",
+        "object_id": "frontal_plane",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_b",
+        "label": "B",
+        "view": "top",
+        "approx_px": [
+          603,
+          733
+        ],
+        "candidate_ids": [
+          "15"
+        ],
+        "candidate_probs": [
+          0.85
+        ],
+        "kind": "endpoint",
+        "object_id": "frontal_plane",
+        "hidden_bracket": false
+      }
+    ],
+    "constraints": {
+      "planes": [
+        {
+          "type": "horizontal_plane",
+          "vertices": []
+        },
+        {
+          "type": "frontal_perpendicular_plane",
+          "vertices": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    "assumptions": [
+      "The frontal-perpendicular (正垂) plane is represented by its edge-on front projection, the thick inclined line A'B'; its endpoints are labeled a', b' in front and a, b in top.",
+      "The horizontal plane appears edge-on as the horizontal line at z~372 in the front view; it carries no printed vertex labels.",
+      "The rectangle and vertical projectors are construction traces, not named plane vertices."
+    ],
+    "topology_edges": [
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "collinear_triples": [],
+    "geometry_priors": [
+      {
+        "type": "horizontal_plane",
+        "labels": [
+          "A",
+          "B"
+        ]
+      },
+      {
+        "type": "frontal_plane",
+        "labels": [
+          "A",
+          "B"
+        ]
+      }
+    ],
+    "unobserved_projections": [
+      {
+        "label": "A",
+        "view": "left"
+      },
+      {
+        "label": "B",
+        "view": "left"
+      }
+    ]
+  }
+}

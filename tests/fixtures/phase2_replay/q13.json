@@ -1,0 +1,16 @@
+{
+  "archive": {"path":"outputs/phase2_tier2_final17/q13/solution.json","sha256":"b78b56b0782e518b80716cc9ac7a59b003c50c7947342b61673861d8fe671c13","status":"calibration_conflict","reason":"B (x) differs by 301.13 px (limit 15.87 px)"},
+  "anchors": [
+    {"id":"Af","label":"A","view":"front","raw_px":[264.16,507.81],"snapped_px":[264.15554945516885,507.8147882586776],"snap_delta_px":0.006537183679369708,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"At","label":"A","view":"top","raw_px":[264.16,846.2],"snapped_px":[264.162956873246,846.1952514648438],"snap_delta_px":0.005593897167749346,"status":"snapped","feature_kind":"endpoint","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Bf","label":"B","view":"front","raw_px":[602.69,260.78],"snapped_px":[602.6853455340251,260.78186690735276],"snap_delta_px":0.005014917404653006,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Bt","label":"B","view":"top","raw_px":[301.55,770.95],"snapped_px":[301.55267263387594,770.9490008719654],"snap_delta_px":0.002853283838742552,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Cf","label":"C","view":"front","raw_px":[602.67,572.0],"snapped_px":[602.6729306064665,572.0],"snap_delta_px":0.0029306064665206577,"status":"snapped","feature_kind":"axis_point","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"Ct","label":"C","view":"top","raw_px":[537.65,770.56],"snapped_px":[537.6522996808412,770.5567453024851],"snap_delta_px":0.003985170998205797,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null}
+  ],
+  "route_decision": {"route":"descriptive_geometry","confidence":0.92,"given_views":["front","top"],"target_views":["left"],"partial_known_views":[],"subtask_specs":[{"id":"s1","kind":"geometry","target_view":null,"object_id":"intersection_line","fill_slot":null,"method":"comprehensive","trace_required":true,"description":"求水平面与正垂面的交线（利用正垂面正面投影的积聚性确定交线的正面与水平投影）。"},{"id":"s2","kind":"geometry","target_view":"left","object_id":"third_projection","fill_slot":null,"method":"comprehensive","trace_required":true,"description":"作两平面及交线的第三面（侧面/W面）投影，保留作图痕迹。"},{"id":"s3","kind":"visibility","target_view":"left","object_id":"third_projection","fill_slot":null,"method":null,"trace_required":false,"description":"在侧面投影中表明可见性（可见画实线，不可见画虚线）。"}],"problem_summary":"水平面与正垂面相交，求交线，作第三面投影并表明可见性，保留作图痕迹（15分）。","reason":"题目为命名平面（水平面、正垂面）相交求交线并作第三面投影、判可见性的画法几何作图题，属Route 1；已给正面(V)与水平(H)投影，目标为侧面(W)投影。"},
+  "stage": "calibration",
+  "operation": "plane_intersection",
+  "max_conflict_px": 15.87,
+  "top_x_offset_px": 0.0
+}

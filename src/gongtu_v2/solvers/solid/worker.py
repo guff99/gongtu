@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from gongtu_v2.contracts import SolveStatus
 from gongtu_v2.solvers.solid.ast_guard import ALLOWED_IMPORTS, MATH_MEMBERS, SAFE_BUILTINS, validate_cadquery_code
-from gongtu_v2.solvers.solid.sandbox import MAX_REPLY_BYTES, MAX_REQUEST_BYTES, SandboxRequest, SandboxResponse
+from gongtu_v2.solvers.solid.sandbox_schema import MAX_REPLY_BYTES, MAX_REQUEST_BYTES, SandboxRequest, SandboxResponse
 
 _STDOUT_LIMIT = 64 * 1024
 

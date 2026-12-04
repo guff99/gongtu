@@ -1,13 +1,15 @@
 """Classify a drawing using its prompt and detected orthographic regions."""
 
 from io import BytesIO
+from time import perf_counter
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 from pydantic import ValidationError
 
 from gongtu_v2.contracts import BBox, OrthoViewName, ProblemViewLayout, RouteDecision, ViewRegion
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient
+from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
 from gongtu_v2.llm.prompts import build_router_prompts
 from gongtu_v2.vision.view_regions import LoadedViewLayout
 
@@ -93,7 +95,7 @@ def render_annotated_layout(
     return output.getvalue()
 
 
-def _view_defaults(layout: ProblemViewLayout) -> dict[str, list[OrthoViewName]]:
+def _view_defaults(layout: ProblemViewLayout, *, fallback: bool = False) -> dict[str, list[OrthoViewName]]:
     given: list[OrthoViewName] = []
     targets: list[OrthoViewName] = []
     partial: list[OrthoViewName] = []
@@ -101,20 +103,52 @@ def _view_defaults(layout: ProblemViewLayout) -> dict[str, list[OrthoViewName]]:
         view = region.view
         if view == "unknown":
             continue
-        if region.ink_status == "partial":
+        uncertain = fallback and region.box is not None and (
+            region.ink_status == "unknown" or (region.ink_status == "present" and _is_target(region))
+        )
+        if region.ink_status == "partial" or uncertain:
             partial.append(view)
-        if region.ink_status in {"present", "partial"} or (
+        if uncertain or region.ink_status in {"present", "partial"} or (
             region.ink_status == "unknown" and region.box is not None and not region.is_target
             and region.target_box is None
         ):
             given.append(view)
-        if _is_target(region):
+        if uncertain or _is_target(region):
             targets.append(view)
     return {
         "given_views": list(dict.fromkeys(given)),
         "target_views": list(dict.fromkeys(targets)),
         "partial_known_views": list(dict.fromkeys(partial)),
     }
+
+
+def _has_unattached_stroke(mask: np.ndarray, box: BBox) -> bool:
+    """Detect an isolated long, continuous stroke as evidence of an incomplete view."""
+    ink = mask[max(0, box.y):box.y + box.h, max(0, box.x):box.x + box.w]
+    if not ink.size:
+        return False
+    _, _, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    min_length = max(32, .13 * min(ink.shape))
+    for x, y, w, h, area in stats[1:]:
+        short, long = sorted((w, h))
+        if (short >= 3 and long >= max(min_length, 8 * short) and area >= .75 * w * h
+                and x > 2 and y > 2 and x + w < ink.shape[1] - 2 and y + h < ink.shape[0] - 2):
+            return True
+    return False
+
+
+def _fallback_views(loaded: LoadedViewLayout) -> dict[str, list[OrthoViewName]]:
+    defaults = _view_defaults(loaded.layout, fallback=True)
+    given, targets, partial = (defaults[key] for key in ("given_views", "target_views", "partial_known_views"))
+    for region in loaded.layout.view_regions:
+        if (region.view in given and region.view not in partial and region.is_target is None
+                and region.box is not None and _has_unattached_stroke(loaded.clean_binary_mask, region.box)):
+            partial.append(region.view)
+            targets.append(region.view)
+    views: tuple[OrthoViewName, ...] = ("front", "top", "left")
+    if len(given) == 2:
+        targets.extend(view for view in views if view not in given and view not in targets)
+    return defaults
 
 
 def classify_problem(
@@ -126,22 +160,44 @@ def classify_problem(
     images = [("Original engineering drawing and question text", image_bytes)]
     if loaded.gray.size:
         images.append(("Numbered view-box thumbnail", render_annotated_layout(loaded.gray, layout)))
-    response = client.call_vision_json(
-        stage="route", tier="fast", system_prompt=system, user_text=user, images=images,
-    )
     defaults = _view_defaults(layout)
-    record = response.record
-    if record.success and response.parsed_json is not None:
+    previous = None
+    for retry in (False, True):
+        kwargs = {"images": images}
+        if retry:
+            # The annotated thumbnail includes the drawing and the region IDs.
+            kwargs = {"images": images[-1:], "max_tokens": 512}
+        started = perf_counter()
         try:
-            return RouteDecision.model_validate({**defaults, **response.parsed_json}), record
-        except ValidationError:
-            record = record.model_copy(update={"success": False, "error": "Invalid RouteDecision JSON"})
+            response = client.call_vision_json(
+                stage="route", tier="fast", system_prompt=system, user_text=user, **kwargs,
+            )
+        except TimeoutError as exc:
+            response = LLMResponse(text="", record=LLMCallRecord(
+                stage="route", tier="fast", model=getattr(getattr(client, "config", None), "fast_vlm_model", ""),
+                elapsed_s=perf_counter() - started, success=False, error=type(exc).__name__,
+            ))
+        record = response.record
+        if previous is not None:
+            record = record.model_copy(update={
+                field: getattr(previous, field) + getattr(record, field)
+                for field in ("elapsed_s", "prompt_tokens", "completion_tokens", "total_tokens")
+            })
+        if record.success and response.parsed_json is not None:
+            try:
+                return RouteDecision.model_validate({**defaults, **response.parsed_json}), record
+            except ValidationError:
+                record = record.model_copy(update={"success": False, "error": "Invalid RouteDecision JSON"})
+        elif record.success:
+            record = record.model_copy(update={"success": False, "error": "Missing RouteDecision JSON"})
+        previous = record
 
-    # Orthographic completion is plausible when a target accompanies two known projections.
-    if layout.projection_convention == "first_angle" and len(defaults["given_views"]) >= 2 and defaults["target_views"]:
+    ink_boxes = sum(r.box is not None and r.ink_status != "absent" for r in layout.view_regions)
+    convention = layout.projection_convention.strip().lower().replace("-", "_").replace(" ", "_")
+    if convention != "third_angle" and ink_boxes >= 2:
         decision = RouteDecision(
-            route="solid_orthographic", confidence=0.35, **defaults,
-            reason="Layout fallback: first-angle layout with multiple given views and a completion target",
+            route="solid_orthographic", confidence=0.35, **_fallback_views(loaded),
+            reason="Layout fallback: multiple ink regions in a first-angle-compatible layout",
         )
     else:
         decision = RouteDecision(

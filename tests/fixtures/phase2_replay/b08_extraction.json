@@ -1,0 +1,345 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_blind18/b08/solution.json",
+    "sha256": "8bf9b08bd81d1f0f68c3e99f93fb6ce0a488064db393997ec3565889470d8a05",
+    "status": "calibration_conflict",
+    "reason": "cone:O (x) differs by 361.95 px (limit 16.50 px)"
+  },
+  "problem_path": "data/eval/blind_18/b08/problem.png",
+  "problem_sha256": "828b0f64667c74f70f0a4a2810de54bb30434cb225ddaed9d4945a6bd0a43c65",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.82,
+    "given_views": [
+      "front",
+      "top"
+    ],
+    "target_views": [
+      "left"
+    ],
+    "partial_known_views": [],
+    "subtask_specs": [
+      {
+        "id": "s1",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "cone",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "补全直立圆锥的左视图（侧面投影），由主视图和俯视图按第一角投影及45°辅助线作出。"
+      },
+      {
+        "id": "s2",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "M",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "已知正面投影 m'，用纬圆法或素线法求点 M 的水平投影 m。"
+      },
+      {
+        "id": "s3",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "M",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "求点 M 的侧面投影 m''。"
+      },
+      {
+        "id": "s4",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "N",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "已知正面投影 (n')（不可见，位于后半锥面），求点 N 的水平投影 n。"
+      },
+      {
+        "id": "s5",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "N",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "求点 N 的侧面投影 n''。"
+      },
+      {
+        "id": "s6",
+        "kind": "geometry",
+        "target_view": "front",
+        "object_id": "P",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "已知水平投影 p，求点 P 的正面投影 p'。"
+      },
+      {
+        "id": "s7",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "P",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "求点 P 的侧面投影 p''。"
+      },
+      {
+        "id": "s8",
+        "kind": "visibility",
+        "target_view": null,
+        "object_id": "M,N,P",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "判断各点在各投影中的可见性，不可见点的投影标记加括号。"
+      }
+    ],
+    "problem_summary": "已知直立圆锥的主视图、俯视图及表面点 M、N、P 的各一个投影（m'、(n')、p），补全左视图并求各点其余投影，不可见点加括号。",
+    "reason": "任务核心为命名锥面点 M、N、P 的投影求解与可见性判别（q04 型命名锥面点），属画法几何路线；左视图补全为附带子任务。"
+  },
+  "extracted_payload": {
+    "operation": "cone_surface_projection",
+    "source_mode": "proportional",
+    "anchors": [
+      {
+        "id": "S_front",
+        "label": "S",
+        "view": "front",
+        "approx_px": [
+          365.5,
+          147.0
+        ],
+        "kind": "vertex",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "01"
+        ],
+        "candidate_probs": [
+          0.9
+        ]
+      },
+      {
+        "id": "BL_front",
+        "label": "BL",
+        "view": "front",
+        "approx_px": [
+          207.5,
+          526.0
+        ],
+        "kind": "endpoint",
+        "object_id": "cone",
+        "hidden_bracket": false
+      },
+      {
+        "id": "BR_front",
+        "label": "BR",
+        "view": "front",
+        "approx_px": [
+          525.5,
+          526.0
+        ],
+        "kind": "endpoint",
+        "object_id": "cone",
+        "hidden_bracket": false
+      },
+      {
+        "id": "BC_front",
+        "label": "O",
+        "view": "front",
+        "approx_px": [
+          365.5,
+          526.0
+        ],
+        "kind": "axis_point",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "02"
+        ],
+        "candidate_probs": [
+          0.85
+        ]
+      },
+      {
+        "id": "M_front",
+        "label": "M",
+        "view": "front",
+        "approx_px": [
+          394.7,
+          294.0
+        ],
+        "kind": "isolated_point",
+        "object_id": "M",
+        "hidden_bracket": false
+      },
+      {
+        "id": "N_front",
+        "label": "N",
+        "view": "front",
+        "approx_px": [
+          452.0,
+          385.0
+        ],
+        "kind": "isolated_point",
+        "object_id": "N",
+        "hidden_bracket": true
+      },
+      {
+        "id": "BC_top",
+        "label": "O",
+        "view": "top",
+        "approx_px": [
+          366.2,
+          759.7
+        ],
+        "kind": "circle_center",
+        "object_id": "cone",
+        "hidden_bracket": false,
+        "radius_hint_px": 158.0,
+        "candidate_ids": [
+          "01"
+        ],
+        "candidate_probs": [
+          0.9
+        ]
+      },
+      {
+        "id": "P_top",
+        "label": "P",
+        "view": "top",
+        "approx_px": [
+          264.0,
+          838.0
+        ],
+        "kind": "isolated_point",
+        "object_id": "P",
+        "hidden_bracket": false,
+        "candidate_ids": [
+          "29"
+        ],
+        "candidate_probs": [
+          0.9
+        ]
+      }
+    ],
+    "constraints": {
+      "projection_convention": "first_angle",
+      "cone": {
+        "apex": "S",
+        "base_center": "O",
+        "axis": [
+          "S",
+          "O"
+        ],
+        "axis_direction": "-z",
+        "base_plane": "horizontal"
+      },
+      "surface_points": [
+        {
+          "label": "M",
+          "given_view": "front",
+          "hidden_bracket": false
+        },
+        {
+          "label": "N",
+          "given_view": "front",
+          "hidden_bracket": true
+        },
+        {
+          "label": "P",
+          "given_view": "top",
+          "hidden_bracket": false
+        }
+      ],
+      "target_views": [
+        "left"
+      ],
+      "methods": {
+        "M": [
+          "latitude_circle",
+          "generator"
+        ],
+        "N": [
+          "latitude_circle",
+          "generator"
+        ],
+        "P": [
+          "latitude_circle",
+          "generator"
+        ]
+      },
+      "visibility_required": true
+    },
+    "assumptions": [
+      "Right circular cone with vertical axis; base is a horizontal circle shown true size in the top view.",
+      "Front view is an isosceles triangle whose base lies on OX and apex S is directly above base center O.",
+      "m' is a visible front point on the near half of the cone surface.",
+      "(n') is bracketed (invisible) and lies on the far half of the cone surface.",
+      "p is a given top-view point inside the base circle on the lower-left (near) side.",
+      "Left view to be completed via first-angle projection using the 45-degree auxiliary line."
+    ],
+    "topology_edges": [
+      [
+        "S",
+        "BL"
+      ],
+      [
+        "S",
+        "BR"
+      ],
+      [
+        "BL",
+        "BR"
+      ]
+    ],
+    "collinear_triples": [
+      [
+        "BL",
+        "O",
+        "BR"
+      ]
+    ],
+    "geometry_priors": [],
+    "unobserved_projections": [
+      {
+        "label": "S",
+        "view": "left"
+      },
+      {
+        "label": "O",
+        "view": "left"
+      },
+      {
+        "label": "M",
+        "view": "top"
+      },
+      {
+        "label": "M",
+        "view": "left"
+      },
+      {
+        "label": "N",
+        "view": "top"
+      },
+      {
+        "label": "N",
+        "view": "left"
+      },
+      {
+        "label": "P",
+        "view": "front"
+      },
+      {
+        "label": "P",
+        "view": "left"
+      }
+    ]
+  }
+}

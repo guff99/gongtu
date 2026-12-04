@@ -10,7 +10,7 @@ import numpy as np
 
 from .legacy_contracts import candidate, result
 from .constructions import transversal, equilateral, point_plane_distance
-from .linear_geometry import EPS, vec, intersect_lines, point_dict
+from .linear_geometry import EPS, vec, intersect_lines, plane, point_dict, unit
 from .planar_geometry import plane_intersection, coplanar_completion
 
 METHODS = ("comprehensive", "change_of_planes")
@@ -50,14 +50,14 @@ def equal_length_intersecting_lines(payload):
         cy=float(payload["c_y"])
         remaining=length**2-(dy-cy)**2
         if remaining < -EPS:
-            return result("no_solution",reason="known CD depth span exceeds AB true length")
+            return _fit_partial_equal_lines(payload, a, b, intersection, length)
         zs=[cz] if abs(remaining)<=EPS else [cz-math.sqrt(max(0.,remaining)),cz+math.sqrt(max(0.,remaining))]
         pairs=[(np.array([x,cy,cz]),np.array([x,dy,dz])) for dz in zs]
     else:
         dz=float(payload["d_z"])
         remaining=length**2-(dz-cz)**2
         if remaining < -EPS:
-            return result("no_solution",reason="known CD height span exceeds AB true length")
+            return _fit_partial_equal_lines(payload, a, b, intersection, length)
         ys=[dy] if abs(remaining)<=EPS else [dy-math.sqrt(max(0.,remaining)),dy+math.sqrt(max(0.,remaining))]
         pairs=[(np.array([x,cy,cz]),np.array([x,dy,dz])) for cy in ys]
     for c,d in pairs:
@@ -67,6 +67,8 @@ def equal_length_intersecting_lines(payload):
         if hit is None or not -EPS<=hit[2]<=1+EPS:
             continue
         candidates.append(candidate({"A":a,"B":b,"C":c,"D":d,"I":hit[0]},[("A","B"),("C","D")]))
+    if not candidates and "d_z" in payload and "c_y" not in payload:
+        return _fit_partial_equal_lines(payload, a, b, intersection, length)
     status="solved" if len(candidates)==1 else "ambiguous" if candidates else "no_solution"
     return result(status,candidates=candidates,reason="" if candidates else "no endpoint branch satisfies segment intersection",
                   steps=[{"id":"true_length","action":"take_true_length_of_horizontal_AB","length":length},
@@ -76,6 +78,112 @@ def equal_length_intersecting_lines(payload):
                   traces=[{"kind":"plane","equation":{"normal":[1,0,0],"offset":-x}},
                           {"kind":"true_length","value":length}],
                   validation={"AB_length":length,"candidate_lengths":[float(np.linalg.norm(vec(c["points"]["C"])-vec(c["points"]["D"]))) for c in candidates]})
+
+
+def _fit_partial_equal_lines(payload, a, b, intersection, length):
+    """Fit uncertain front heights around the exact side-plane intersection."""
+    tolerance = float(payload.get("observation_tolerance", 0.))
+    dz = payload.get("d_z")
+    if tolerance > 0 and math.isfinite(tolerance) and dz is not None and "c_y" not in payload:
+        cz, dy = float(payload["c_z"]), float(payload["d_y"])
+        lo, hi = dz-tolerance, dz+tolerance
+        reach = length**2 - (dy-intersection[1])**2
+        if reach > 0:
+            z_extent = math.sqrt(reach)
+            lo, hi = max(lo, intersection[2]-z_extent), min(hi, intersection[2]+z_extent)
+            best = None
+            if lo <= hi:
+                # One scalar degree of freedom remains after enforcing exact
+                # length, incidence and the observed top-view depth of D.
+                for height in np.linspace(lo, hi, 129):
+                    d = np.array((intersection[0], dy, height))
+                    ray = d-intersection
+                    span = float(np.linalg.norm(ray))
+                    if not EPS < span <= length + EPS:
+                        continue
+                    c = d-length/span*ray
+                    residual = max(abs(c[2]-cz), abs(height-dz))
+                    if best is None or residual < best[0]:
+                        best = residual, c, d
+            if best is not None and best[0] <= tolerance:
+                residual, c, d = best
+                return result("solved", candidates=[candidate(
+                    {"A": a, "B": b, "C": c, "D": d, "I": intersection}, [("A", "B"), ("C", "D")],
+                )], steps=[{"action": "fit_observed_profile_heights_to_equal_length_and_incidence"}],
+                    traces=[{"kind": "line", "points": [c.tolist(), d.tolist()]}],
+                    validation={"height_adjustment": float(residual), "observation_tolerance": tolerance,
+                                "AB_length": length})
+    return result("no_solution", reason="no endpoint branch fits the observed height tolerance and segment intersection")
+
+
+def _equilateral_in_vertical_plane(payload, method):
+    names = payload.get("base", ("A", "B"))
+    if len(names) != 2 or len(set(names)) != 2:
+        raise ValueError("A vertical-plane equilateral construction needs two distinct base endpoints")
+    target = payload.get("target_label", "C")
+    if target in names:
+        raise ValueError("The equilateral target must differ from the base endpoints")
+    a, b = point_dict(payload, names)
+    edge = b-a
+    direction = unit(edge)
+    normal = unit(np.cross(edge, (0., 0., 1.)))
+    altitude = unit(np.cross(normal, direction))
+    if altitude[2] < 0:
+        altitude = -altitude
+    height = math.sqrt(3.) * float(np.linalg.norm(edge)) / 2
+    branch = payload.get("height_branch")
+    if branch not in (None, "above", "below"):
+        raise ValueError("height_branch must be above or below")
+    signs = (1,) if branch == "above" else (-1,) if branch == "below" else (-1, 1)
+    midpoint = (a+b)/2
+    vertices = [midpoint+sign*height*altitude for sign in signs]
+    candidates = []
+    for vertex in vertices:
+        item = candidate({names[0]: a, names[1]: b, target: vertex},
+                         [(names[0], names[1]), (names[1], target), (target, names[0])])
+        for projection in item["projections"].values():
+            projection["point_roles"] = dict.fromkeys(names, "given")
+            projection["lines"][0]["role"] = "context"
+        candidates.append(item)
+    action = ("replace_projection_plane_to_show_true_shape" if method == "change_of_planes"
+              else "construct_equal_length_sides_in_vertical_plane")
+    return result("solved" if len(candidates) == 1 else "ambiguous", candidates=candidates,
+                  steps=[{"id": "plane", "action": action, "normal": normal.tolist()},
+                         {"id": "apex", "action": "transfer_true_shape_to_orthographic_views"}],
+                  traces=[{"kind": "line", "points": [midpoint.tolist(), v.tolist()]} for v in vertices],
+                  validation={"method": method, "base_true_length": float(np.linalg.norm(edge))})
+
+
+def _forward_point_plane_distance(payload, method):
+    if payload.get("ray_origin_is_projection"):
+        return result("underdetermined", reason="Forward distance requires a fully determined point")
+    a, b, c = point_dict(payload, ("A", "B", "C"))
+    origin, normal = plane([a, b, c])
+    k = vec(payload["ray_origin"])
+    signed = float(normal @ (k-origin))
+    foot = k - signed*normal
+    distance = abs(signed)
+    scale = payload.get("mm_per_unit")
+    validation = {"distance_drawing_units": distance, "physical_scale_verified": scale is not None,
+                  "foot_plane_residual": abs(float(normal @ (foot-origin))), "method": method}
+    if scale is not None:
+        scale = float(scale)
+        if not math.isfinite(scale) or scale <= 0 or not payload.get("scale_evidence"):
+            raise ValueError("positive mm_per_unit and independent scale_evidence required")
+        validation["distance_mm"] = distance * scale
+    steps = [{"id": "normal", "action": "construct_plane_normal", "normal": normal.tolist()}]
+    if method == "change_of_planes":
+        u = unit(b-a)
+        basis = np.column_stack((u, np.cross(normal, u), normal))
+        steps.append({"id": "edge_on", "action": "replace_projection_plane_to_show_ABC_edge_on",
+                      "origin": origin.tolist(), "basis_columns": basis.tolist()})
+    steps += [{"id": "foot", "action": "drop_perpendicular_to_plane", "outputs": {"H": foot.tolist()}},
+              {"id": "distance", "action": "measure_true_perpendicular_length", "value": distance}]
+    found = candidate({"A": a, "B": b, "C": c, "K": k, "H": foot}, [("K", "H")])
+    for projection in found["projections"].values():
+        projection["point_roles"] = dict.fromkeys(("A", "B", "C", "K"), "given")
+    return result("solved", candidates=[found], steps=steps,
+                  traces=[{"kind": "line", "points": [k.tolist(), foot.tolist()]}], validation=validation)
 
 
 def _calibrated_equal_lines(payload):
@@ -138,7 +246,11 @@ def solve(operation, payload):
         if operation in operations:
             return operations[operation](payload)
         if operation in {"equilateral_in_plane","point_plane_distance"}:
-            fn=equilateral if operation=="equilateral_in_plane" else point_plane_distance
+            fn = equilateral if operation == "equilateral_in_plane" else point_plane_distance
+            if operation == "point_plane_distance" and payload.get("distance_mm") is None:
+                fn = _forward_point_plane_distance
+            elif operation == "equilateral_in_plane" and payload.get("plane_type") == "vertical":
+                fn = _equilateral_in_vertical_plane
             methods=payload.get("methods",[payload["method"]] if "method" in payload else list(METHODS))
             if not methods or any(m not in METHODS for m in methods):
                 raise ValueError("unknown construction method")

@@ -1,0 +1,234 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_blind18/b07/solution.json",
+    "sha256": "3be58eaecde12a2fff0f1a46f59bbf1bb8f78a1d00c6218e47da5fea29d1728e",
+    "status": "underdetermined",
+    "reason": "Forward distance requires a fully determined point"
+  },
+  "problem_path": "data/eval/blind_18/b07/problem.png",
+  "problem_sha256": "c3d3d8e95cad0c114c19c1c3f1f61568f239f92c879df020f0cf9467052f184a",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.95,
+    "given_views": [
+      "front",
+      "top"
+    ],
+    "target_views": [],
+    "partial_known_views": [],
+    "subtask_specs": [
+      {
+        "id": "s1",
+        "kind": "geometry",
+        "target_view": null,
+        "object_id": "H",
+        "fill_slot": null,
+        "method": "change_of_planes",
+        "trace_required": true,
+        "description": "Construct the perpendicular from point K to general-position plane ABC and mark the foot H (projections h, h') using change-of-planes, retaining construction traces."
+      },
+      {
+        "id": "s2",
+        "kind": "geometry",
+        "target_view": null,
+        "object_id": "KH",
+        "fill_slot": null,
+        "method": "change_of_planes",
+        "trace_required": true,
+        "description": "Determine the true length of segment KH (true distance from K to plane ABC), calibrated with the shown 31.7 mm scale bar, keeping true-length construction traces."
+      },
+      {
+        "id": "s3",
+        "kind": "text",
+        "target_view": null,
+        "object_id": "KH",
+        "fill_slot": "KH 的实长 (mm)",
+        "method": null,
+        "trace_required": false,
+        "description": "Fill in the true length of KH in mm, accurate to 0.1 mm."
+      }
+    ],
+    "problem_summary": "Find the true distance from point K to general-position plane ABC (to 0.1 mm), mark the perpendicular foot H, calibrate with the given scale, retain true-length construction traces, and fill the KH true-length blank.",
+    "reason": "Named point-to-plane distance construction with foot H and true-length determination via change-of-planes is a descriptive geometry task (Route 1), not solid view completion or part drawing."
+  },
+  "extracted_payload": {
+    "operation": "point_plane_distance",
+    "anchors": [
+      {
+        "id": "f_A",
+        "label": "A",
+        "view": "front",
+        "approx_px": [
+          198,
+          412
+        ],
+        "candidate_ids": [
+          "16",
+          "18"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "f_B",
+        "label": "B",
+        "view": "front",
+        "approx_px": [
+          502,
+          357
+        ],
+        "candidate_ids": [
+          "11",
+          "30"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "f_C",
+        "label": "C",
+        "view": "front",
+        "approx_px": [
+          395,
+          286
+        ],
+        "candidate_ids": [
+          "12"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_A",
+        "label": "A",
+        "view": "top",
+        "approx_px": [
+          197,
+          617
+        ],
+        "candidate_ids": [
+          "04",
+          "09"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_B",
+        "label": "B",
+        "view": "top",
+        "approx_px": [
+          501,
+          663
+        ],
+        "candidate_ids": [
+          "05",
+          "10"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_C",
+        "label": "C",
+        "view": "top",
+        "approx_px": [
+          395,
+          886
+        ],
+        "candidate_ids": [
+          "06",
+          "14"
+        ],
+        "candidate_probs": [
+          0.95,
+          0.3
+        ],
+        "kind": "vertex",
+        "object_id": "ABC",
+        "hidden_bracket": false
+      },
+      {
+        "id": "t_K",
+        "label": "K",
+        "view": "top",
+        "approx_px": [
+          365,
+          700
+        ],
+        "candidate_ids": [
+          "13"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "isolated_point",
+        "object_id": "K",
+        "hidden_bracket": false
+      }
+    ],
+    "constraints": {
+      "plane_points": [
+        "A",
+        "B",
+        "C"
+      ],
+      "ray_origin_label": "K",
+      "distance_mm": null,
+      "method": "change_of_planes",
+      "foot_label": "H",
+      "scale_evidence": "shown 31.7 mm scale bar"
+    },
+    "source_mode": "dimensioned",
+    "assumptions": [
+      "The small circle labeled k' near the problem text is a stray mark, not an observed front projection of K; only the top view k is present.",
+      "Plane ABC is in general position as stated."
+    ],
+    "topology_edges": [
+      [
+        "A",
+        "B"
+      ],
+      [
+        "B",
+        "C"
+      ],
+      [
+        "C",
+        "A"
+      ]
+    ],
+    "collinear_triples": [],
+    "geometry_priors": [],
+    "unobserved_projections": [
+      {
+        "label": "K",
+        "view": "front"
+      }
+    ]
+  }
+}

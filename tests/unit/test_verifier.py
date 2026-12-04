@@ -244,17 +244,23 @@ def test_guideless_top_places_center_axis_below_front(target):
 
 
 def test_diagnostic_overlay_draws_blue_observations_and_dashed_red_projection(monkeypatch):
-    observed = {"front": {"lines": [line((0, 0), (84, 0))]}}
-    projected = {"front": {"lines": [line((0, 0), (84, 0)), line((0, 15), (84, 15), kind="dashed")]}}
+    observed = {"front": {"lines": [
+        line((0, 0), (84, 0)), line((10, -15), (50, -15)), line((10, 30), (50, 30)),
+    ]}}
+    projected = {"front": {"lines": [
+        line((0, 0), (84, 0)), line((0, 15), (84, 15), kind="dashed"),
+        line((10, 30), (50, 30), kind="dashed"),
+    ]}}
     actual = {"front": frame(45, 120, 2, -2)}
-    loaded = loaded_drawings(observed, actual, thickness=2)
+    loaded = loaded_drawings(observed, actual)
     path = Path("overlay.png")
     written = {}
     monkeypatch.setattr(Path, "write_bytes", lambda file, data: written.__setitem__(file, data))
     assert render_diagnostic_overlay(loaded, projected, actual, path) == path
     overlay = cv2.imdecode(np.frombuffer(written[path], dtype=np.uint8), cv2.IMREAD_COLOR)
-    assert tuple(overlay[121, 55]) == (220, 90, 40)
-    assert tuple(overlay[120, 55]) == (40, 40, 230)
+    assert tuple(overlay[120, 55]) == (96, 96, 96)  # Matched ink
+    assert tuple(overlay[150, 75]) == (220, 90, 40)  # Missed original
+    assert tuple(overlay[60, 75]) == (0, 180, 255)  # Dashed projection over solid ink
     assert tuple(overlay[90, 48]) == (40, 40, 230)
     assert tuple(overlay[90, 54]) == (255, 255, 255)
     report = verify_projections(observed, loaded, ["front"], overlay_path=path)
@@ -301,8 +307,10 @@ def test_three_panel_comparison_board_with_aligned_ink_dashed_hlr_and_diff(tmp_p
     actual = {"front": frame(50, 200, 2, -2)}
     observed = {"front": rectangle(0, 0, 80, 70)}
     observed["front"]["lines"].append(line((12, 49), (32, 57)))
+    observed["front"]["lines"].append(line((10, 24), (35, 24)))
     projected = {"front": rectangle(0, 0, 80, 70)}
     projected["front"]["lines"].append(line((48, 18), (70, 18), kind="dashed"))
+    projected["front"]["lines"].append(line((10, 24), (35, 24), kind="dashed"))
     loaded = loaded_drawings(observed, actual, thickness=3)
     cv2.line(loaded.clean_binary_mask, (67, 197), (100, 197), 255, 1)
     # A dash-dot axis appears in TARGET while its unsupported ink is omitted from DIFF.
@@ -316,6 +324,7 @@ def test_three_panel_comparison_board_with_aligned_ink_dashed_hlr_and_diff(tmp_p
     )
     for label in ("3-panel comparison", "TARGET", "GENERATED", "DIFF", "FRONT", "R=", "P="):
         assert label in caption
+    assert "DIFF blue missed, red extra, amber polarity flip" in caption
     prefix = "comparison_round_0" if partial_known else "comparison"
     assert (tmp_path / "boards" / f"{prefix}_front.png").read_bytes() == png
     board = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
@@ -328,9 +337,9 @@ def test_three_panel_comparison_board_with_aligned_ink_dashed_hlr_and_diff(tmp_p
     np.testing.assert_array_equal(np.argwhere(target_ink).min(axis=0), np.argwhere(generated_ink).min(axis=0))
     np.testing.assert_array_equal(np.argwhere(target_ink).max(axis=0), np.argwhere(generated_ink).max(axis=0))
     assert np.any(np.all(generated == (80, 80, 80), axis=-1))
-    for color in ((210, 180, 155), (45, 165, 45), (235, 90, 10)):
+    for color in ((96, 96, 96), (220, 90, 40), (0, 180, 255)):
         assert np.any(np.all(diff == color, axis=-1))
-    assert bool(np.any(np.all(diff == (170, 20, 245), axis=-1))) is (not partial_known)
+    assert bool(np.any(np.all(diff == (40, 40, 230), axis=-1))) is (not partial_known)
     cy = (np.argwhere(target_ink)[:, 0].min() + np.argwhere(target_ink)[:, 0].max()) // 2
     middle = slice(side // 4, 3 * side // 4)
     assert np.any(target_ink[cy-2:cy+3, middle])
@@ -347,8 +356,21 @@ def test_failed_chamfer_summary_reports_extra_and_missed_quadrants():
     report = verify_projections(projected, loaded, ["front"])
 
     assert not report.passed
+    front = report.per_view["front"]
+    assert (
+        "front needs-fix (full, outer contour aligned, preserve outer contour). "
+        f"Recall {front.recall_coverage:.1%}, precision {front.precision_coverage:.1%} "
+        f"(gap {front.recall_coverage - front.precision_coverage:+.1%}). "
+        f"P90 {front.recall_p90_px:.1f}/{front.precision_p90_px:.1f} px at {front.tau_px:.1f} px tolerance. "
+        f"Outer recall/precision {front.outer_recall_coverage:.1%}/{front.outer_precision_coverage:.1%}. "
+        "Polarity mismatch 0.0%."
+    ) in report.summary.splitlines()
+    assert (
+        f"front localized defect: max_extra_span={front.max_extra_span_px:.1f} px, "
+        f"max_missed_span={front.max_missed_span_px:.1f} px"
+    ) in report.summary
     assert "[front mismatch:" in report.summary
-    assert "EXTRA projected red/magenta edges in lower half/right half" in report.summary
+    assert "EXTRA projected red edges in lower half/right half" in report.summary
     assert "MISSED original blue edges in upper half/left half" in report.summary
 
 

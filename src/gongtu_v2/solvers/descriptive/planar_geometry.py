@@ -3,13 +3,20 @@ from __future__ import annotations
 
 import numpy as np
 
+from gongtu_v2.utils.coords import legacy_to_world_point, view_depth
+
 from .legacy_contracts import VIEW_AXES, VIEW_DEPTH, candidate, project_point, result
 from .linear_geometry import EPS, vec, plane, unit, line_polygon_intervals, polygon_contains
 
 
+def _occludes(surface, edge, view):
+    """Compare observer depth in the GB frame: front -Y, top +Z, left -X."""
+    return view_depth(legacy_to_world_point(surface), view) - view_depth(legacy_to_world_point(edge), view) > EPS
+
+
 def _visible_pieces(a, b, other, view):
     """Split at projected boundaries and true spatial plane crossings."""
-    axes = VIEW_AXES[view]; depth, sign = VIEW_DEPTH[view]
+    axes = VIEW_AXES[view]; depth, _ = VIEW_DEPTH[view]
     origin, normal = plane(other)
     q, r = a[list(axes)], b[list(axes)]
     uv = r-q
@@ -38,7 +45,7 @@ def _visible_pieces(a, b, other, view):
         kind = "solid"
         if abs(normal[depth]) > EPS:
             otherpoint[depth] = origin[depth] - sum(normal[k]*(midpoint[k]-origin[k]) for k in axes)/normal[depth]
-            if polygon_contains(otherpoint, other) and sign*(otherpoint[depth]-midpoint[depth]) > EPS:
+            if polygon_contains(otherpoint, other) and _occludes(otherpoint, midpoint, view):
                 kind = "dashed"
         pieces.append({"start": project_point(a+lo*(b-a), view),
                        "end": project_point(a+hi*(b-a), view), "kind": kind, "role": "context_visibility"})
@@ -129,7 +136,7 @@ def _one_bounded_face(payload, origin, direction, normals, offsets):
     cand=candidate(points,edges)
     normal,offset=normals[1-index],offsets[1-index]
     for view in VIEW_AXES:
-        depth,sign=VIEW_DEPTH[view];axes=VIEW_AXES[view];outline=[]
+        depth,_=VIEW_DEPTH[view];axes=VIEW_AXES[view];outline=[]
         for a,b in zip(polygon,polygon[1:]+polygon[:1]):
             cuts=[0.,1.];delta=float(normal@(b-a))
             if abs(delta)>EPS:
@@ -140,7 +147,10 @@ def _one_bounded_face(payload, origin, direction, normals, offsets):
                 midpoint=a+(lo+hi)/2*(b-a);kind="solid"
                 if abs(normal[depth])>EPS:
                     surface_depth=(-offset-sum(normal[k]*midpoint[k] for k in axes))/normal[depth]
-                    if sign*(surface_depth-midpoint[depth])>EPS:kind="dashed"
+                    surface = midpoint.copy()
+                    surface[depth] = surface_depth
+                    if _occludes(surface, midpoint, view):
+                        kind = "dashed"
                 outline.append({"start":project_point(a+lo*(b-a),view),"end":project_point(a+hi*(b-a),view),
                                 "kind":kind,"role":"context_visibility"})
         cand["projections"][view]["context_lines"]=outline
@@ -200,8 +210,13 @@ def coplanar_completion(payload):
     anchor_names=set(anchors)
     for view in VIEW_AXES:
         known_in_view={name for name,obs in observations.items() if view in obs}
-        if view in ("front","top"):
-            known_in_view|=anchor_names
+        given_views = payload.get("anchor_views")
+        known_in_view |= ({name for name in anchor_names if view in given_views.get(name, ())}
+                          if given_views is not None else anchor_names if view in ("front", "top") else set())
+        cand["projections"][view]["point_roles"] = {
+            name: "given" if name in known_in_view else "context" if name in anchor_names else "answer"
+            for name in points
+        }
         for edge,line in zip(edges,cand["projections"][view]["lines"]):
             if edge[0] in known_in_view and edge[1] in known_in_view:
                 line["role"]="context"

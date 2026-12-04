@@ -1,10 +1,13 @@
 """Draft, verify, refine, and export a solid orthographic reconstruction."""
 
-from collections.abc import Sequence
+import ast
+from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 
 import cv2
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -19,10 +22,12 @@ from gongtu_v2.contracts import (
     SourceMode,
     ViewProjection2D,
 )
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient
+from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
 from gongtu_v2.llm.prompts import build_solid_draft_prompts, build_solid_refinement_prompts
+from gongtu_v2.vision.guide_overlay import render_guide_overlay
 from gongtu_v2.vision.view_regions import LoadedViewLayout
 
+from .ast_guard import validate_cadquery_code
 from .sandbox import SandboxRequest, SandboxResponse, run_sandbox
 from .verifier import (
     VerificationReport,
@@ -32,16 +37,27 @@ from .verifier import (
 )
 
 
+_PatchMode = Literal["full", "patch_features"]
+_BUILD_MODEL = "def build_model():\n    return apply_features(build_base_envelope())\n"
+
+
 class SolidDraftPayload(BaseModel):
-    cadquery_code: str
+    cadquery_code: str = ""
     source_mode: SourceMode = "proportional"
     assumptions: list[str] = Field(default_factory=list)
     symmetry_axis_y0: bool = False
     feature_summary: str = ""
     refinement_plan: str = ""
+    patch_mode: _PatchMode = "full"
+    base_envelope_code: str = ""
+    feature_patch_code: str = ""
 
     @model_validator(mode="after")
     def _normalize_assumptions(self) -> "SolidDraftPayload":
+        if self.patch_mode == "full" and not self.cadquery_code.strip():
+            raise ValueError("Full drafts require cadquery_code")
+        if self.patch_mode == "patch_features" and not self.feature_patch_code.strip():
+            raise ValueError("Locked drafts require feature_patch_code")
         if self.source_mode == "proportional" and not self.assumptions:
             self.assumptions = [
                 "Nominal millimetre scale inferred proportionally from orthographic views."
@@ -55,6 +71,59 @@ class _VerifiedAttempt:
     request: SandboxRequest
     response: SandboxResponse
     report: VerificationReport
+    draft: SolidDraftPayload
+    overlay_images: list[tuple[str, bytes]]
+
+
+def _locked_envelope(code: str) -> str:
+    """Extract the original module imports and envelope from a canonical split draft."""
+    tree = ast.parse(code)
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    if set(functions) != {"build_base_envelope", "apply_features", "build_model"}:
+        return ""
+    if any(not isinstance(node, (ast.FunctionDef, ast.Import, ast.ImportFrom)) for node in tree.body):
+        return ""
+    entry = functions["build_model"]
+    if ast.dump(entry) != ast.dump(ast.parse(_BUILD_MODEL).body[0]):
+        return ""
+    discard = [functions["apply_features"], entry]
+    return "\n".join(line for number, line in enumerate(code.splitlines(), 1)
+                     if all(not node.lineno <= number <= node.end_lineno for node in discard)).strip()
+
+
+def _stitch_feature_patch(envelope: str, patch: str) -> str:
+    patch = patch.strip()
+    nodes = ast.parse(patch).body
+    if len(nodes) != 1 or not isinstance(nodes[0], ast.FunctionDef) or nodes[0].name != "apply_features":
+        raise ValueError("Locked refinement requires a single def apply_features(base)")
+    code = f"{envelope}\n\n{patch}\n\n{_BUILD_MODEL}"
+    guard = validate_cadquery_code(code)
+    if not guard.ok:
+        raise ValueError("; ".join(guard.violations))
+    return code
+
+
+def _initial_drafts(client, system, user, images) -> Iterator[tuple[int, str, LLMResponse]]:
+    count = max(1, client.config.solid_best_of_n)
+
+    def sample(index):
+        stage = "solid_draft" if index == 1 else f"solid_draft_{index}"
+        response = client.call_vision_json(
+            stage=stage, tier="strong", system_prompt=system, user_text=user, images=images,
+            temperature=client.config.solid_draft_temperature if count > 1 else None,
+        )
+        return index, stage, response
+
+    if count == 1:
+        yield sample(1)
+        return
+    pool = ThreadPoolExecutor(max_workers=min(count, 4))
+    try:
+        futures = [pool.submit(sample, index) for index in range(1, count + 1)]
+        for future in as_completed(futures):
+            yield future.result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _prepare_view_images(
@@ -140,35 +209,38 @@ def solve_solid_problem(
     output = Path(out_dir) if out_dir is not None else None
     known_views = list(dict.fromkeys(decision.given_views + decision.partial_known_views))
     draft_images = _prepare_view_images(image_bytes, loaded, known_views)
+    guide_images = []
+    if config.enable_guide_overlay and (decision.partial_known_views or len(known_views) >= 2) and loaded.gray.size:
+        guide_images.append((
+            "Alignment guide: cyan projection lines, yellow suspected omitted strokes",
+            render_guide_overlay(loaded, partial_known_views=decision.partial_known_views),
+        ))
     records: list[LLMCallRecord] = []
     history: list[dict[str, Any]] = []
     artifacts = SolveArtifacts()
     best: _VerifiedAttempt | None = None
     previous_code = ""
     feedback = ""
-    overlay_images: list[tuple[str, bytes]] = []
     last_status = SolveStatus.INVALID_INPUT
 
-    for round_index in range(max_rounds + 1):
-        if round_index == 0:
-            stage = "solid_draft"
-            system, user = build_solid_draft_prompts(decision, loaded.layout)
-            images = draft_images
-        else:
-            stage = f"solid_refine_{round_index}"
-            system, user = build_solid_refinement_prompts(decision, previous_code, feedback, round_index)
-            images = list(overlay_images) if overlay_images else list(draft_images[1:])
-
-        llm_response = client.call_vision_json(
-            stage=stage, tier="strong", system_prompt=system, user_text=user, images=images,
-        )
+    def verify_draft(
+        llm_response: LLMResponse, stage: str, round_index: int, draft_number: int = 1,
+        locked_base: str = "",
+    ) -> _VerifiedAttempt | None:
+        nonlocal previous_code, feedback, last_status
         record = llm_response.record
         records.append(record)
-        overlay_images = []
-        entry = {"round": round_index, "stage": stage}
+        patch_mode: _PatchMode = "patch_features" if locked_base else "full"
+        entry = {"round": round_index, "stage": stage, "patch_mode": patch_mode}
         history.append(entry)
         try:
-            draft = SolidDraftPayload.model_validate(llm_response.parsed_json)
+            payload = llm_response.parsed_json
+            inherited = best.draft.model_dump(include={
+                "source_mode", "assumptions", "symmetry_axis_y0", "feature_summary",
+            }) if locked_base and best is not None else {}
+            draft = SolidDraftPayload.model_validate(
+                {**inherited, **payload, "patch_mode": patch_mode} if payload is not None else None,
+            )
         except ValidationError as exc:
             details = "; ".join(
                 f"{'.'.join(map(str, error['loc'])) or 'payload'}: {error['msg']}"
@@ -176,15 +248,21 @@ def solve_solid_problem(
             )
             last_status = SolveStatus.INVALID_INPUT
             feedback = f"Invalid solid draft JSON: {record.error or details}"
-            # There is no executable draft this round.
             previous_code = ""
             records[-1] = record.model_copy(update={"success": False, "error": feedback})
             entry.update(status=last_status.value, reason=feedback)
-            continue
+            return None
 
-        previous_code = draft.cadquery_code
         if draft.refinement_plan:
             entry["refinement_plan"] = draft.refinement_plan
+        try:
+            previous_code = (_stitch_feature_patch(locked_base, draft.feature_patch_code)
+                             if locked_base else draft.cadquery_code)
+        except (SyntaxError, ValueError, RecursionError) as exc:
+            last_status = SolveStatus.SANDBOX_REJECTED
+            feedback = f"Invalid feature patch: {exc}"
+            entry.update(status=last_status.value, reason=feedback)
+            return None
         request = SandboxRequest(
             code=previous_code, source_mode=draft.source_mode, assumptions=draft.assumptions,
             views=("front", "top", "left", "iso"), curve_deflection=curve_deflection,
@@ -195,35 +273,70 @@ def solve_solid_problem(
             last_status = response.status
             feedback = _sandbox_feedback(response)
             entry.update(status=last_status.value, reason=feedback)
-            continue
+            return None
 
-        overlay_path = output / f"overlay_round_{round_index}.png" if output is not None else None
+        attempt_dir = output
+        if output is not None and draft_number > 1:
+            attempt_dir = output / f"draft_{draft_number}"
+        overlay_path = attempt_dir / f"overlay_round_{round_index}.png" if attempt_dir is not None else None
         report, full_overlay = _verify_attempt(
             response, draft, loaded, known_views, decision, overlay_path, round_index < max_rounds,
         )
-        if round_index < max_rounds and not report.passed:
+        overlay_images = []
+        if round_index < max_rounds and not report.passed and (best is None or report.score > best.report.score):
             overlay_images = render_view_highlight_overlays(
                 loaded, response.projections, report.render_frames, report.per_view,
                 known_views, decision.partial_known_views,
-                save_dir=output, round_index=round_index,
+                save_dir=attempt_dir, round_index=round_index,
             )
-            if output is not None:
+            if attempt_dir is not None:
                 entry["comparison_paths"] = [
-                    str(output / f"comparison_round_{round_index}_{view}.png")
+                    str(attempt_dir / f"comparison_round_{round_index}_{view}.png")
                     for view in known_views if view in report.render_frames and view in report.per_view
                 ]
             if full_overlay is not None:
-                overlay_images.append(("Diagnostic overlay: blue original ink, red HLR projection", full_overlay))
+                overlay_images.append(("Diagnostic overlay: blue missed, red extra, amber polarity flip", full_overlay))
         artifacts.debug_overlays.extend(report.overlay_paths)
         entry.update(
             status=(SolveStatus.CANDIDATE_CONSISTENT if report.passed else SolveStatus.VERIFICATION_FAILED).value,
             score=report.score, reason=report.summary, overlay_paths=report.overlay_paths,
         )
-        if best is None or (report.passed, report.score) > (best.report.passed, best.report.score):
-            best = _VerifiedAttempt(round_index, request, response, report)
-        if report.passed:
+        return _VerifiedAttempt(round_index, request, response, report, draft, overlay_images)
+
+    system, user = build_solid_draft_prompts(decision, loaded.layout)
+    with closing(_initial_drafts(client, system, user, draft_images + guide_images)) as drafts:
+        for index, stage, llm_response in drafts:
+            attempt = verify_draft(llm_response, stage, 0, index)
+            if attempt is not None and (best is None or attempt.report.passed or attempt.report.score > best.report.score):
+                best = attempt
+            if best is not None and best.report.passed:
+                break
+
+    unlocked_attempt = None
+    for round_index in range(1, max_rounds + 1):
+        if best is not None and best.report.passed:
             break
-        feedback = report.summary
+        locked_base = ""
+        if best is not None and best is not unlocked_attempt and best.report.score >= .85 and (
+            best.report.per_view.keys() == set(known_views)
+            and best.report.per_view and all(m.outer_aligned for m in best.report.per_view.values())
+        ):
+            locked_base = _locked_envelope(best.request.code)
+        stage = f"solid_refine_{round_index}"
+        system, user = build_solid_refinement_prompts(
+            decision, best.request.code if best else previous_code, best.report.summary if best else feedback,
+            round_index, patch_mode="patch_features" if locked_base else "full",
+            feature_summary=best.draft.feature_summary if best else "",
+        )
+        images = best.overlay_images if best and best.overlay_images else draft_images[1:]
+        llm_response = client.call_vision_json(
+            stage=stage, tier="strong", system_prompt=system, user_text=user, images=images + guide_images,
+        )
+        attempt = verify_draft(llm_response, stage, round_index, locked_base=locked_base)
+        if attempt is not None and (best is None or attempt.report.passed or attempt.report.score > best.report.score):
+            best = attempt
+        elif locked_base:
+            unlocked_attempt = best
 
     validation = {
         "rounds_attempted": len(history),

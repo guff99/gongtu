@@ -6,10 +6,13 @@ from contextlib import contextmanager
 from copy import deepcopy
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
+import json
 from pathlib import Path
+import re
 import sys
 from types import ModuleType
 from typing import Any
+import unicodedata
 from uuid import uuid4
 
 from gongtu_v2.contracts import ProblemViewLayout, RenderFrame, SolveResult, SolveStatus, ViewProjection2D
@@ -17,12 +20,22 @@ from gongtu_v2.contracts import ProblemViewLayout, RenderFrame, SolveResult, Sol
 from .lesson_builder import _arc_vertices
 
 
-def transform_projection_to_problem_px(projection: ViewProjection2D, frame: RenderFrame) -> dict:
+def _format_first_angle_point_label(label: str | None, view: str | None, visibility: str) -> str | None:
+    if label is None or view not in ("front", "top", "left") or not re.fullmatch(r"[A-Z]", label):
+        return label
+    formatted = label.lower() + {"top": "", "front": "'", "left": "''"}[view]
+    return f"({formatted})" if visibility == "hidden" else formatted
+
+
+def transform_projection_to_problem_px(
+    projection: ViewProjection2D, frame: RenderFrame, *, view: str | None = None,
+) -> dict:
     """Serialize the scorer's pixel primitives and the originating affine frame."""
     points = []
     for point in projection.points:
         x, y = frame.apply(point.x, point.y)
-        points.append({**point.model_dump(), "x": x, "y": y})
+        label = _format_first_angle_point_label(point.label, view, point.visibility)
+        points.append({**point.model_dump(), "x": x, "y": y, "label": label})
     lines = [
         {**line.model_dump(exclude_none=True), "start": list(frame.apply(*line.start)),
          "end": list(frame.apply(*line.end))}
@@ -36,8 +49,8 @@ def transform_projection_to_problem_px(projection: ViewProjection2D, frame: Rend
         item["kind"] = "dashed" if curve.visibility == "hidden" else "solid"
         curves.append(item)
     return {"points": points, "lines": lines, "curves": curves,
-            "point_visibility": {point.label: point.visibility for point in projection.points
-                                 if point.label is not None},
+            "point_visibility": {point["label"]: point["visibility"] for point in points
+                                 if point["label"] is not None},
             "render_frame": frame.to_grading_dict()}
 
 
@@ -45,7 +58,7 @@ def _registered_projection(projection, view, frames):
     frame = frames.get(view)
     if frame is None:
         return {"unregistered": True, "unregistered_reason": f"missing render_frames for view {view!r}"}
-    return transform_projection_to_problem_px(projection, frame)
+    return transform_projection_to_problem_px(projection, frame, view=view)
 
 
 def _transform_step_record(record, frames, view=None, coord_frame=None):
@@ -97,6 +110,59 @@ def _slot_id(slot):
     return slot.get("subtask_id") or slot["id"]
 
 
+_VERTICES = r"(?<![A-Za-z0-9])([A-Z]{2,})(?![A-Za-z0-9])"
+_ENTITY_PATTERNS = {
+    "plane": (rf"(?:(?<![A-Za-z])(?i:plane)[\s_]+|平面\s*|面\s*){_VERTICES}",
+              rf"{_VERTICES}\s*为[\s_]*面"),
+    "line": (rf"(?:(?<![A-Za-z])(?i:line)[\s_]+|(?:棱|直线|线)\s*){_VERTICES}",
+             rf"{_VERTICES}\s*为[\s_]*线"),
+}
+
+
+def text_answer_entity(label):
+    """Read an unambiguous plane or line reference and preserve its vertex order."""
+    if not isinstance(label, str):
+        return None
+    label = unicodedata.normalize("NFKC", label)
+    label = re.sub(r"(?i)(?<![a-z])(?:plane|line)_([a-z]+)(?![a-z0-9])",
+                   lambda match: match[0].partition("_")[0].lower() + "_" + match[1].upper(), label)
+    entities = {(kind, letters) for kind, patterns in _ENTITY_PATTERNS.items()
+                for pattern in patterns for letters in re.findall(pattern, label)
+                if (len(letters) >= 3 if kind == "plane" else len(letters) == 2)}
+    if len(entities) == 1:
+        (kind, letters), = entities
+        if set(re.findall(_VERTICES, label)) == {letters}:
+            return kind, letters
+    return None
+
+
+def _text_entity_key(label):
+    entity = text_answer_entity(label)
+    return (entity[0], tuple(sorted(entity[1]))) if entity else None
+
+
+def text_answer_terms(slot, answers, *, task_id=None):
+    exact_keys = (slot.get("fill_slot"), slot.get("subtask_id"), slot.get("id"))
+    for key in exact_keys:
+        if key in answers:
+            return answers[key]
+    entities = {entity for key in (*exact_keys, slot.get("description"), slot.get("prompt"), slot.get("objective"))
+                if (entity := _text_entity_key(key)) is not None}
+    if len(entities) == 1:
+        matches = [terms for key, terms in answers.items() if _text_entity_key(key) in entities]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            return None
+    task_id = task_id or slot.get("task_id")
+    slot_id = slot.get("subtask_id") or slot.get("id")
+    if isinstance(task_id, str) and task_id and isinstance(slot_id, str) and len(entities) <= 1:
+        match = re.fullmatch(rf"{re.escape(task_id)}-([0-9]+)", slot_id)
+        if match:
+            return answers.get(match[1])
+    return None
+
+
 def _matches_method(slot, candidate):
     method = slot.get("specified_method") or slot.get("method")
     return not method or candidate.method in {method, None}
@@ -116,7 +182,25 @@ def _prerequisite(layout):
     ]}
 
 
-def _build_answers(slots, result, layout):
+def _slot_projections(candidate, slot):
+    object_id = slot.get("object_id")
+    objects = candidate.object_projections
+    if object_id is None:
+        return candidate.projections
+    if object_id in objects:
+        return objects[object_id]
+    key = object_id.casefold()
+    matches = [projections for name, projections in objects.items() if name.casefold() == key]
+    if len(matches) == 1:
+        return matches[0]
+    if slot.get("object_kind") in ("curve", "polyline") or slot.get("curves") or "polyline" in key:
+        curves = [projections for projections in objects.values() if any(p.curves for p in projections.values())]
+        if len(curves) == 1:
+            return curves[0]
+    return {}
+
+
+def _build_answers(slots, result, layout, *, task_id=None):
     submissions = []
     for candidate in result.candidates:
         answers = {}
@@ -127,14 +211,11 @@ def _build_answers(slots, result, layout):
             if not _matches_method(slot, candidate):
                 continue
             if kind == "text":
-                terms = candidate.text_answers.get(slot.get("fill_slot") or slot_id)
+                terms = text_answer_terms(slot, candidate.text_answers, task_id=task_id)
                 value = {"terms": list(terms)} if terms is not None else None
             elif kind == "geometry":
                 view = slot.get("target_view") or slot.get("target_projection")
-                object_id = slot.get("object_id")
-                projections = (candidate.object_projections.get(object_id, {})
-                               if object_id is not None else candidate.projections)
-                projection = projections.get(view)
+                projection = _slot_projections(candidate, slot).get(view)
                 value = _registered_projection(projection, view, frames) if projection is not None else None
             elif kind == "visibility":
                 value = {"projections": {
@@ -166,7 +247,7 @@ def build_subtask_answers(
     slots = [slot if isinstance(slot, dict) else slot.model_dump() for slot in slots]
     task_id = task_spec.get("task_id")
     return _build_answers([s for s in slots if task_id is None or s.get("task_id", task_id) == task_id],
-                          result, layout)
+                          result, layout, task_id=task_id or task_spec.get("id"))
 
 
 class _ReadOnlyLoader(SourceFileLoader):
@@ -200,6 +281,21 @@ def _benchmark_scorer(root):
         sys.modules.pop(package_name, None)
 
 
+def _reference_answer(slot, answer, candidate):
+    if answer is None or slot.get("kind") != "visibility":
+        return answer
+    # The independent scorer also accepts legacy visibility tables keyed by
+    # canonical point names. Supply those aliases only to that scorer.
+    projections = {}
+    for view, projection in answer["projections"].items():
+        if "point_visibility" not in projection:
+            projections[view] = projection
+            continue
+        aliases = {p.label: p.visibility for p in candidate.projections[view].points if p.label is not None}
+        projections[view] = {**projection, "point_visibility": {**aliases, **projection["point_visibility"]}}
+    return {**answer, "projections": projections}
+
+
 def evaluate_benchmark_results(
     benchmark_root: Path,
     results_by_task: Mapping[str, tuple[SolveResult, ProblemViewLayout | None]],
@@ -211,6 +307,11 @@ def evaluate_benchmark_results(
         "q03": {"note": "The printed front-view left slanted edge overshoots by about 25 px."},
     }
     by_task = {}
+    catalog_path = benchmark_root / "data/eval/final_exam/tasks.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig")) if catalog_path.is_file() else []
+    tasks = catalog["tasks"] if isinstance(catalog, dict) else catalog
+    text_slots = {(task["id"], slot["id"]): slot for task in tasks for slot in task.get("subtasks", [])
+                  if slot.get("target") == "text" or slot.get("kind") == "text"}
     with _benchmark_scorer(benchmark_root) as scorer:
         contract = scorer.load_contract()
         slots_by_task = {}
@@ -218,13 +319,15 @@ def evaluate_benchmark_results(
             slots_by_task.setdefault(slot["task_id"], []).append(slot)
         for task_id, slots in slots_by_task.items():
             result, layout = results_by_task.get(task_id, (None, None))
-            submissions = _build_answers(slots, result, layout) if result is not None else []
+            lookup_slots = [{**text_slots.get((task_id, _slot_id(slot)), {}), **slot}
+                            if slot.get("kind") == "text" else slot for slot in slots]
+            submissions = _build_answers(lookup_slots, result, layout, task_id=task_id) if result is not None else []
             items = []
             for slot in slots:
                 slot_id = _slot_id(slot)
                 prerequisite = slot.get("kind") == "prerequisite"
                 answers = [_prerequisite(layout)] * max(1, len(submissions)) if prerequisite else [
-                    submission.get(slot_id)
+                    _reference_answer(slot, submission.get(slot_id), candidate)
                     for candidate, submission in zip(result.candidates if result else (), submissions)
                     if _matches_method(slot, candidate)
                 ]

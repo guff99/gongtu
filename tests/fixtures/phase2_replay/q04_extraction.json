@@ -1,0 +1,448 @@
+{
+  "archive": {
+    "path": "outputs/phase2_tier2_final17/q04/solution.json",
+    "sha256": "64946f20a0b5d66e87a08178d280dd489ec14675da20e0735900e04669936f40",
+    "status": "solved",
+    "reason": ""
+  },
+  "problem_path": "data/eval/final_exam/batch-2026-10-24/Screenshot_2026-10-24-15-31-55-062_com.tencent.mm.jpg",
+  "problem_sha256": "088110773d9f64b35b2d2eee570cc14a30070fc87c8d97d45993ad7eedb41aac",
+  "route_decision": {
+    "route": "descriptive_geometry",
+    "confidence": 0.95,
+    "given_views": [
+      "front",
+      "top",
+      "left"
+    ],
+    "target_views": [
+      "front",
+      "top",
+      "left"
+    ],
+    "partial_known_views": [
+      "front",
+      "top",
+      "left"
+    ],
+    "subtask_specs": [
+      {
+        "id": "a_top",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "A",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Point A given by front projection a' on the cone axis; find horizontal projection a using an auxiliary circle/generator on the cone surface."
+      },
+      {
+        "id": "a_left",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "A",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Find side projection a'' of point A from a' and a."
+      },
+      {
+        "id": "b_front",
+        "kind": "geometry",
+        "target_view": "front",
+        "object_id": "B",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Point B given by horizontal projection (b) (hidden); find front projection b' via generator/auxiliary circle."
+      },
+      {
+        "id": "b_left",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "B",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Find side projection b'' of point B."
+      },
+      {
+        "id": "c_front",
+        "kind": "geometry",
+        "target_view": "front",
+        "object_id": "C",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Point C given by side projection c'' inside the base circle; find front projection c'."
+      },
+      {
+        "id": "c_top",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "C",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Find horizontal projection c of point C."
+      },
+      {
+        "id": "polyline_top",
+        "kind": "geometry",
+        "target_view": "top",
+        "object_id": "surface_polyline",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Polyline on cone surface given in front view (horizontal + vertical segments); construct its horizontal projection point-by-point."
+      },
+      {
+        "id": "polyline_left",
+        "kind": "geometry",
+        "target_view": "left",
+        "object_id": "surface_polyline",
+        "fill_slot": null,
+        "method": null,
+        "trace_required": true,
+        "description": "Construct the side projection of the same surface polyline."
+      },
+      {
+        "id": "visibility",
+        "kind": "visibility",
+        "target_view": null,
+        "object_id": null,
+        "fill_slot": null,
+        "method": null,
+        "trace_required": false,
+        "description": "Judge visibility of points and polyline segments in each view; draw hidden projections with parentheses/dashed lines as appropriate (e.g., (b))."
+      }
+    ],
+    "problem_summary": "Cone with axis horizontal: given one projection each of surface points A (a'), B ((b)), C (c'') and a surface polyline in the front view, complete their projections in the other two views.",
+    "reason": "Printed instruction asks for projections of named points and lines on a cone surface (q04 type), which is descriptive geometry rather than solid view completion; all three views carry partial given ink and require completion."
+  },
+  "extracted_payload": {
+    "operation": "cone_surface_projection",
+    "anchors": [
+      {
+        "id": "S_front",
+        "label": "S",
+        "view": "front",
+        "approx_px": [
+          162,
+          503
+        ],
+        "candidate_ids": [
+          "02",
+          "06"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.85
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "S_top",
+        "label": "S",
+        "view": "top",
+        "approx_px": [
+          162,
+          1003
+        ],
+        "candidate_ids": [
+          "01",
+          "13"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.85
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "Ft_front",
+        "label": "Ft",
+        "view": "front",
+        "approx_px": [
+          735,
+          292
+        ],
+        "candidate_ids": [
+          "07"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "Fb_front",
+        "label": "Fb",
+        "view": "front",
+        "approx_px": [
+          735,
+          711
+        ],
+        "candidate_ids": [
+          "08"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "Ft_top",
+        "label": "Ft",
+        "view": "top",
+        "approx_px": [
+          735,
+          792
+        ],
+        "candidate_ids": [
+          "02"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "Fb_top",
+        "label": "Fb",
+        "view": "top",
+        "approx_px": [
+          735,
+          1211
+        ],
+        "candidate_ids": [
+          "03"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "cone"
+      },
+      {
+        "id": "O_left",
+        "label": "O",
+        "view": "left",
+        "approx_px": [
+          1092,
+          504
+        ],
+        "candidate_ids": [
+          "20",
+          "39"
+        ],
+        "candidate_probs": [
+          0.9,
+          0.6
+        ],
+        "kind": "circle_center",
+        "object_id": "cone",
+        "radius_hint_px": 212
+      },
+      {
+        "id": "A_front",
+        "label": "A",
+        "view": "front",
+        "approx_px": [
+          318,
+          503
+        ],
+        "candidate_ids": [],
+        "candidate_probs": [],
+        "kind": "isolated_point",
+        "object_id": "A"
+      },
+      {
+        "id": "B_top",
+        "label": "B",
+        "view": "top",
+        "approx_px": [
+          548,
+          919
+        ],
+        "candidate_ids": [],
+        "candidate_probs": [],
+        "kind": "isolated_point",
+        "object_id": "B",
+        "hidden_bracket": true
+      },
+      {
+        "id": "C_left",
+        "label": "C",
+        "view": "left",
+        "approx_px": [
+          1205,
+          557
+        ],
+        "candidate_ids": [],
+        "candidate_probs": [],
+        "kind": "isolated_point",
+        "object_id": "C"
+      },
+      {
+        "id": "P1_front",
+        "label": "P1",
+        "view": "front",
+        "approx_px": [
+          393,
+          418
+        ],
+        "candidate_ids": [
+          "01",
+          "38"
+        ],
+        "candidate_probs": [
+          0.85,
+          0.7
+        ],
+        "kind": "vertex",
+        "object_id": "surface_polyline"
+      },
+      {
+        "id": "P2_front",
+        "label": "P2",
+        "view": "front",
+        "approx_px": [
+          601,
+          418
+        ],
+        "candidate_ids": [
+          "09"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "surface_polyline"
+      },
+      {
+        "id": "P3_front",
+        "label": "P3",
+        "view": "front",
+        "approx_px": [
+          601,
+          663
+        ],
+        "candidate_ids": [
+          "03"
+        ],
+        "candidate_probs": [
+          0.95
+        ],
+        "kind": "vertex",
+        "object_id": "surface_polyline"
+      }
+    ],
+    "constraints": {
+      "cone": {
+        "apex": "S",
+        "base_center": "O",
+        "axis": [
+          "S",
+          "O"
+        ],
+        "axis_direction": "+x"
+      },
+      "polyline": {
+        "object_id": "surface_polyline",
+        "points": [
+          "P1",
+          "P2",
+          "P3"
+        ],
+        "front_branch": -1
+      }
+    },
+    "source_mode": "proportional",
+    "assumptions": [
+      "Apex S at left, base plane at right; axis horizontal along +x (first-angle).",
+      "Front polyline lies on the far (-y) half of the cone: its horizontal segment projects onto the upper generator and its vertical segment ends on the lower silhouette generator.",
+      "a' is printed on the front axis line; (b) is a hidden top projection; c'' lies inside the left-view base circle.",
+      "Ft/Fb are the silhouette/base-rim extreme points shared by front and top views; O is the observed base-circle center in the left view."
+    ],
+    "topology_edges": [
+      [
+        "S",
+        "Ft"
+      ],
+      [
+        "S",
+        "Fb"
+      ],
+      [
+        "Ft",
+        "Fb"
+      ],
+      [
+        "P1",
+        "P2"
+      ],
+      [
+        "P2",
+        "P3"
+      ]
+    ],
+    "collinear_triples": [],
+    "geometry_priors": [],
+    "unobserved_projections": [
+      {
+        "label": "A",
+        "view": "top"
+      },
+      {
+        "label": "A",
+        "view": "left"
+      },
+      {
+        "label": "B",
+        "view": "front"
+      },
+      {
+        "label": "B",
+        "view": "left"
+      },
+      {
+        "label": "C",
+        "view": "front"
+      },
+      {
+        "label": "C",
+        "view": "top"
+      },
+      {
+        "label": "P1",
+        "view": "top"
+      },
+      {
+        "label": "P1",
+        "view": "left"
+      },
+      {
+        "label": "P2",
+        "view": "top"
+      },
+      {
+        "label": "P2",
+        "view": "left"
+      },
+      {
+        "label": "P3",
+        "view": "top"
+      },
+      {
+        "label": "P3",
+        "view": "left"
+      }
+    ]
+  }
+}

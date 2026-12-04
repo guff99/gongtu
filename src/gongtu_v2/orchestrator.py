@@ -18,6 +18,9 @@ from gongtu_v2.router.classifier import classify_problem
 from gongtu_v2.solvers.descriptive.pipeline import solve_descriptive_problem
 from gongtu_v2.solvers.solid.pipeline import solve_solid_problem
 from gongtu_v2.solvers.solid.verifier import render_diagnostic_overlay
+from gongtu_v2.vision.deskew import (
+    back_project_pixel_records, compose_render_frame_inverse, deskew_drawing,
+)
 from gongtu_v2.vision.preprocess import QualityError, preprocess
 from gongtu_v2.vision.view_regions import LoadedViewLayout, recognize_views
 
@@ -59,6 +62,7 @@ def solve_image(
     decision: RouteDecision | None = None
     records: list[LLMCallRecord] = []
     mesh = None
+    deskew = None
     try:
         raw_bytes = path.read_bytes()
     except OSError as error:
@@ -66,18 +70,20 @@ def solve_image(
     else:
         provenance["sha256"] = sha256(raw_bytes).hexdigest()
         try:
-            # Preserve the source pixels as the coordinate system for routing and solving.
-            preprocess(raw_bytes, enable_deskew=cfg.enable_deskew)
-            loaded = recognize_views(path, first_angle=True)
+            preprocess(raw_bytes, enable_deskew=False)
+            deskew = deskew_drawing(raw_bytes)
+            loaded = recognize_views(deskew.gray, first_angle=True)
+            loaded.layout.image = path.name
+            working_bytes = deskew.image_bytes
             llm_client = client if client is not None else LLMClient(cfg)
-            decision, route_record = classify_problem(raw_bytes, loaded, llm_client)
+            decision, route_record = classify_problem(working_bytes, loaded, llm_client)
             records.append(route_record)
             if decision.route == "solid_orthographic":
-                result, mesh, solver_records = solve_solid_problem(raw_bytes, loaded, decision, llm_client,
+                result, mesh, solver_records = solve_solid_problem(working_bytes, loaded, decision, llm_client,
                                                                  out_dir=output)
                 records.extend(solver_records)
             elif decision.route == "descriptive_geometry":
-                result, solver_records = solve_descriptive_problem(raw_bytes, loaded, decision, llm_client,
+                result, solver_records = solve_descriptive_problem(working_bytes, loaded, decision, llm_client,
                                                                   provenance=provenance)
                 records.extend(solver_records)
             elif decision.route == "mechanical_part":
@@ -96,6 +102,22 @@ def solve_image(
         except Exception as error:
             result = _kernel_failure(error, decision)
 
+    if deskew is not None:
+        if deskew.applied:
+            for candidate in result.candidates:
+                candidate.render_frames = {view: compose_render_frame_inverse(frame, deskew.m_inv)
+                                           for view, frame in candidate.render_frames.items()}
+                candidate.steps = back_project_pixel_records(candidate.steps, deskew.m_inv)
+                candidate.traces = back_project_pixel_records(candidate.traces, deskew.m_inv)
+                candidate.metrics = back_project_pixel_records(candidate.metrics, deskew.m_inv)
+            result.validation = back_project_pixel_records(result.validation, deskew.m_inv)
+            # The returned layout is used by benchmark grading in source pixels.
+            if loaded is not None:
+                loaded = recognize_views(path, first_angle=True)
+        result.validation["deskew"] = {
+            "angle_deg": deskew.angle_deg, "applied": deskew.applied,
+            "m_deskew": deskew.m_deskew, "m_inv": deskew.m_inv, "warnings": deskew.warnings,
+        }
     result.validation["provenance"] = provenance
     if export_html and result.candidates:
         try:

@@ -1,4 +1,4 @@
-"""Analytical points and curves on a finite cone aligned with the X axis.
+"""Analytical points and curves on a finite cone aligned with a principal axis.
 
 Curve polylines are adaptively sampled to a declared coordinate error. The
 input profile and branch evidence come from the problem, not a reference image.
@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import itertools
 import math
+from statistics import median
 
 import numpy as np
 
-from .legacy_contracts import VIEW_DEPTH, candidate, finite_point, project_point, result
+from .legacy_contracts import VIEW_AXES, VIEW_DEPTH, candidate, finite_point, project_point, result
+
+
+CONE_OUTLINE_ID = "cone_outline"
 
 
 class SampledCurve(list):
@@ -71,100 +75,187 @@ def _polyline(points, view, depth_function, *, object_id, role="answer", toleran
     return lines
 
 
+def cone_rim_labels(spec):
+    rim = spec.get("rim")
+    labels = [rim] if isinstance(rim, str) else rim or []
+    return list(dict.fromkeys([*(spec.get("base_rim") or ()), *labels]))
+
+
+def measured_cone_dimensions(origin, direction, base, rim_points):
+    """Measure from the axis, with partial coordinates allowed for projected rim points."""
+    axis = 0 if direction.endswith("x") else 2
+    sign = 1 if direction.startswith("+") else -1
+    radii = [math.hypot(*(value - origin[dim] for dim, value in point.items() if dim != axis))
+             for point in rim_points]
+    radii = [value for value in radii if value > 0]
+    stations = [sign * (point[axis] - origin[axis]) for point in rim_points if axis in point]
+    stations = [station for station in stations if station > 0]
+    base_station = sign * (base.get(axis, origin[axis]) - origin[axis])
+    radius = median(radii) if radii else None
+    length = base_station if base_station > 0 else (median(stations) if stations else None)
+    return radius, length
+
+
+def _cone_outline(origin, axis, axis_sign, length, radius, view):
+    axes = VIEW_AXES[view]
+    apex = project_point(origin, view)
+    if axis in axes:
+        base = origin.copy()
+        base[axis] += axis_sign * length
+        across = np.zeros(3)
+        across[next(dim for dim in axes if dim != axis)] = radius
+        left, right = project_point(base - across, view), project_point(base + across, view)
+        segments = ((left, apex), (apex, right), (left, right))
+    else:
+        rim = []
+        for index in range(96):
+            angle = index * math.tau / 96
+            rim.append([apex[0] + radius * math.cos(angle), apex[1] + radius * math.sin(angle)])
+        segments = zip(rim, rim[1:] + rim[:1])
+    return [{"start": start, "end": end, "kind": "solid", "role": "answer", "object_id": CONE_OUTLINE_ID}
+            for start, end in segments]
+
+
 def _cone(payload):
-    length, radius = float(payload["length"]), float(payload["radius"])
     origin = np.asarray(finite_point(payload.get("origin", [0, 0, 0])))
+    direction = payload.get("axis_direction", "+x")
+    if direction not in ("+x", "-x", "+z", "-z"):
+        raise ValueError("Cone axis_direction must be +x, -x, +z or -z")
+    axis = 0 if direction.endswith("x") else 2
+    axis_sign = 1 if direction.startswith("+") else -1
+    radius, length = payload.get("radius"), payload.get("length")
+    if radius is None or length is None:
+        base = payload.get("base_center")
+        base = dict(enumerate(finite_point(base))) if base is not None else {}
+        rim_points = [dict(enumerate(finite_point(point))) for point in payload.get("rim_points", ())]
+        measured_radius, measured_length = measured_cone_dimensions(origin, direction, base, rim_points)
+        radius = measured_radius if radius is None else radius
+        length = measured_length if length is None else length
+    if length is None or radius is None:
+        raise ValueError(f"Cone requires {'length' if length is None else 'radius'}")
+    length, radius = float(length), float(radius)
     error = float(payload.get("curve_error", .25))
     if min(length, radius, error) <= 0 or not all(map(math.isfinite, (length, radius, error))):
         raise ValueError("Positive finite cone length/radius/error required")
     k = radius / length
     choices, names = [], []
+    outlines = {view: _cone_outline(origin, axis, axis_sign, length, radius, view)
+                for view in dict.fromkeys(payload.get("outline_views", ())) if view in VIEW_AXES}
     polylines = payload.get("polylines", [])
     object_names = [item["name"] for item in (*payload.get("points", []), *polylines)]
-    if not object_names or not all(isinstance(name, str) and name for name in object_names):
+    if (not object_names and not outlines) or not all(isinstance(name, str) and name for name in object_names):
         raise ValueError("Observed cone objects require names")
     if len(set(object_names)) != len(object_names):
         raise ValueError("Cone object names must be unique")
     for item in payload.get("points", []):
         view, uv = item["view"], finite_point(item["position"], 2)
-        if view == "front":
-            x, z = uv[0] - origin[0], uv[1] - origin[2]
-            square = (k * x) ** 2 - z * z
-            values = [origin + [x, sign * math.sqrt(max(0, square)), z] for sign in (-1, 1)]
-        elif view == "top":
-            x, y = uv[0] - origin[0], uv[1] - origin[1]
-            square = (k * x) ** 2 - y * y
-            values = [origin + [x, y, sign * math.sqrt(max(0, square))] for sign in (-1, 1)]
-        elif view == "left":
-            y, z = uv[0] - origin[1], uv[1] - origin[2]
-            square = 0
-            x = math.hypot(y, z) / k
-            values = [origin + [x, y, z]]
-        else:
+        if view not in VIEW_AXES:
             raise ValueError("Unsupported known cone projection")
-        if square < -1e-7 or not -1e-7 <= x <= length + 1e-7:
+        axes = VIEW_AXES[view]
+        depth, depth_sign = VIEW_DEPTH[view]
+        local = np.zeros(3)
+        local[list(axes)] = np.asarray(uv) - origin[list(axes)]
+        if axis == depth:
+            square = 0.
+            station = float(np.linalg.norm(local)) / k
+            local[axis] = axis_sign * station
+            values = [origin + local]
+        else:
+            station = axis_sign * local[axis]
+            transverse = next(dim for dim in axes if dim != axis)
+            square = (k * station)**2 - local[transverse]**2
+            visible = item.get("visible")
+            signs = (-1, 1) if visible is None else ((depth_sign,) if visible else (-depth_sign,))
+            values = []
+            for sign in signs:
+                branch_point = local.copy()
+                branch_point[depth] = sign * math.sqrt(max(0., square))
+                values.append(origin + branch_point)
+        if square < -1e-7 or not -1e-7 <= station <= length + 1e-7:
             return result("no_solution", reason=f"{item['name']} lies outside the finite cone")
-        visible = item.get("visible")
-        if visible is not None and view in ("front", "top"):
-            axis = 1 if view == "front" else 2
-            values = [p for p in values if (p[axis] - origin[axis] >= -1e-7 if visible
-                                            else p[axis] - origin[axis] <= 1e-7)]
         choices.append([p for i, p in enumerate(values) if not any(np.linalg.norm(p - q) < 1e-8 for q in values[:i])])
         names.append(item["name"])
-    curves = []
+    curves, curve_vertices = [], []
     for item in polylines:
         if item["view"] != "front":
             raise ValueError("Cone polyline currently requires its front projection")
-        if "front_branch" not in item:
-            return result("underdetermined", reason="Cone curve needs visible/hidden branch evidence")
-        branch = float(item["front_branch"])
-        if branch not in (-1., 1.):
-            raise ValueError("front_branch must be -1 or +1")
-        if len(item["points"]) < 2:
+        point_list = item["points"]
+        if len(point_list) < 2:
             raise ValueError("A cone polyline requires at least two points")
+        branches = item.get("front_branches")
+        if branches is None:
+            if "front_branch" not in item:
+                return result("underdetermined", reason="Cone curve needs visible/hidden branch evidence")
+            branches = [item["front_branch"]] * (len(point_list) - 1)
+        if len(branches) != len(point_list) - 1 or any(branch not in (-1, 1) for branch in branches):
+            raise ValueError("Cone polyline requires one -1 or +1 branch per segment")
         samples = SampledCurve()
-        for a, b in zip(item["points"], item["points"][1:]):
+        vertices = []
+        axial_index = 0 if axis == 0 else 1
+        transverse_index = 1-axial_index
+        for a, b, branch in zip(point_list, point_list[1:], branches):
             a, b = np.array(finite_point(a, 2)), np.array(finite_point(b, 2))
+            local = a-origin[[0, 2]]
+            delta = b-a
+            station, station_delta = axis_sign*local[axial_index], axis_sign*delta[axial_index]
+            transverse, transverse_delta = local[transverse_index], delta[transverse_index]
+
             def lift(t):
-                x, z = (a + t * (b - a)) - origin[[0, 2]]
-                sq = (k * x) ** 2 - z * z
-                if not -1e-6 <= x <= length + 1e-6 or sq < -1e-5:
+                distance = station + t*station_delta
+                across = transverse + t*transverse_delta
+                sq = (k*distance)**2 - across**2
+                if not -1e-6 <= distance <= length + 1e-6 or sq < -1e-5:
                     raise ValueError("Printed curve leaves the finite cone")
-                return origin + [x, branch * math.sqrt(max(0, sq)), z]
-            x0, z0 = a - origin[[0, 2]]
-            dx, dz = b - a
-            lift.quadratic = (k * k * dx * dx - dz * dz,
-                              2 * (k * k * x0 * dx - z0 * dz), k * k * x0 * x0 - z0 * z0)
+                x, z = a+t*delta
+                return np.array((x, origin[1] + branch*math.sqrt(max(0., sq)), z))
+
+            lift.quadratic = (k*k*station_delta**2-transverse_delta**2,
+                              2*(k*k*station*station_delta-transverse*transverse_delta),
+                              k*k*station**2-transverse**2)
             cuts = [0., 1.]
-            if (a[1] - origin[2]) * (b[1] - origin[2]) < 0:
-                cuts.insert(1, float((origin[2] - a[1]) / (b[1] - a[1])))
+            if transverse * (transverse+transverse_delta) < 0:
+                cuts.insert(1, -transverse/transverse_delta)
+            if samples and np.linalg.norm(samples[-1]-lift(0.)) > max(1e-5, error*.02):
+                raise ValueError("Cone branches can switch only on the front silhouette")
             for lo, hi in zip(cuts, cuts[1:]):
                 part = _sample(lift, lo, hi, error)
                 samples.extend(part if not samples else part[1:])
                 samples.midpoints.extend(part.midpoints)
+            if not vertices:
+                vertices.append(samples[0])
+            vertices.append(samples[-1])
         curves.append((item["name"], samples))
+        curve_vertices.extend((label, views, vertices[index])
+                              for index, (label, views) in item.get("labeled_vertices", {}).items())
     out = []
     def cone_depth(p, view):
-        x, y, z = p - origin
-        r = k * x
-        if view == "front":
-            return origin[1] + math.sqrt(max(0, r * r - z * z))
-        if view == "top":
-            return origin[2] + math.sqrt(max(0, r * r - y * y))
-        return -(origin[0] + math.hypot(y, z) / k)
+        local = p - origin
+        depth, sign = VIEW_DEPTH[view]
+        if depth == axis:
+            station = float(np.linalg.norm(local[list(VIEW_AXES[view])])) / k
+            nearest = length if sign == axis_sign else station
+            return sign * (origin[axis] + axis_sign*nearest)
+        transverse = next(dim for dim in VIEW_AXES[view] if dim != axis)
+        r = k*local[axis]
+        return sign*origin[depth] + math.sqrt(max(0., r*r - local[transverse]**2))
     if math.prod(map(len, choices)) > 64:
         return result("underdetermined", reason="Too many cone branches to enumerate")
     for points in itertools.product(*choices):
         c = candidate(dict(zip(names, points)))
         for view in c["projections"]:
+            projection = c["projections"][view]
             dep, sign = VIEW_DEPTH[view]
-            c["projections"][view]["point_visibility"] = {
+            visibility = projection["point_visibility"] = {
                 name: "hidden" if cone_depth(point, view) - sign * point[dep] > 1e-6 else "visible"
                 for name, point in zip(names, points)
             }
+            for label, views, vertex in curve_vertices:
+                if view in views and label not in projection["points"]:
+                    projection["points"][label] = project_point(vertex, view)
+                    visibility[label] = "hidden" if cone_depth(vertex, view) - sign * vertex[dep] > 1e-6 else "visible"
             for name, samples in curves:
-                c["projections"][view]["lines"].extend(_polyline(samples, view, cone_depth, object_id=name,
-                                                                  tolerance=error * .02))
+                projection["lines"].extend(_polyline(samples, view, cone_depth, object_id=name, tolerance=error * .02))
+            projection["lines"].extend(outlines.get(view, ()))
         c["curves_3d"] = [{"object_id": name, "points": [p.tolist() for p in ps]} for name, ps in curves]
         out.append(c)
     if not out:

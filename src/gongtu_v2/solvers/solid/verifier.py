@@ -13,12 +13,15 @@ from pydantic import BaseModel, Field
 
 from gongtu_v2.contracts import (
     BBox,
+    LineKind,
     OrthoViewName,
     ProblemViewLayout,
     RenderFrame,
     ViewProjection2D,
 )
 from gongtu_v2.vision.view_regions import LoadedViewLayout
+
+from .line_style import LineStyleReport, evaluate_view_line_styles
 
 
 class ViewChamferMetrics(BaseModel):
@@ -34,6 +37,14 @@ class ViewChamferMetrics(BaseModel):
     passed: bool
     max_extra_span_px: float = 0.0
     max_missed_span_px: float = 0.0
+    style_mismatch_ratio: float = 0.0
+    solid_on_dashed_count: int = 0
+    dashed_on_solid_count: int = 0
+    outer_recall_coverage: float = 0.0
+    outer_precision_coverage: float = 0.0
+    outer_aligned: bool = False
+    polarity_flipped_polylines: list[list[tuple[float, float]]] = Field(default_factory=list)
+    style_feedback_notes: list[str] = Field(default_factory=list)
 
 
 class VerificationReport(BaseModel):
@@ -47,8 +58,11 @@ class VerificationReport(BaseModel):
 
 
 _Projection = dict | ViewProjection2D
-_Path = tuple[np.ndarray, bool]
+_Path = tuple[np.ndarray, LineKind]
 _VIEWS: tuple[OrthoViewName, ...] = ("front", "top", "left")
+_MISSED_BLUE = (220, 90, 40)
+_EXTRA_RED = (40, 40, 230)
+_POLARITY_AMBER = (0, 180, 255)
 # Width, height and depth scales follow their engineering axes. The two
 # depth translations remain independent until a transfer datum is available.
 _SCALE_AXES = {"front": (0, 1), "top": (0, 2), "left": (2, 1)}
@@ -63,16 +77,22 @@ def _paths(projection: _Projection) -> list[_Path]:
     data = _projection_dict(projection)
     paths = []
     curve_ids = set()
+    lines = data.get("lines", ())
+    center_ids = {line.get("source_id") for line in lines if line.get("kind") == "center"}
+    center_ids.discard(None)
     for curve in data.get("curves", ()):
         vertices = curve["vertices"]
         if len(vertices) >= 2:
-            paths.append((np.asarray(vertices, dtype=float), curve.get("visibility") == "hidden"))
+            kind: LineKind = "dashed" if curve.get("visibility") == "hidden" else "solid"
+            if curve.get("source_id") in center_ids or curve.get("role") == "axis":
+                kind = "center"
+            paths.append((np.asarray(vertices, dtype=float), kind))
             if curve.get("source_id") is not None:
                 curve_ids.add(curve["source_id"])
-    for line in data.get("lines", ()):
+    for line in lines:
         if line.get("source_id") not in curve_ids:
             paths.append((np.asarray([line["start"], line["end"]], dtype=float),
-                          line.get("kind") in ("dashed", "center")))
+                          line.get("kind", "solid")))
     return paths
 
 
@@ -314,7 +334,7 @@ def _known_ink(projections, layout, known_views, partial_known_views) -> list[_K
         ink_bounds = (np.array([[xx.min() + x0, yy.min() + y0],
                                 [xx.max() + x0, yy.max() + y0]]) if xx.size else None)
         paths = _paths(projections.get(view, {}))
-        result.append(_KnownInk(view, box, obs, paths, _bounds(paths), ink_bounds,
+        result.append(_KnownInk(view, box, obs, paths, _bounds([p for p in paths if p[1] != "center"]), ink_bounds,
                                 _stroke_width(obs), view in partial_known_views))
     return result
 
@@ -357,10 +377,32 @@ def _defect_limit(tau: float) -> float:
     return max(24.0, 4.5 * tau)
 
 
-def _metrics(ink: _KnownInk, frame: RenderFrame | None) -> ViewChamferMetrics:
+def _external_contour_mask(mask: np.ndarray) -> np.ndarray:
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    outer = np.zeros_like(mask)
+    cv2.drawContours(outer, contours, -1, 1, 1)
+    return outer
+
+
+def _outer_coverage(obs: np.ndarray, projected: np.ndarray, tau: float) -> tuple[float, float, bool]:
+    # Bridge isolated one- and two-pixel print breaks before tracing the outside.
+    closed = cv2.morphologyEx(obs, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    target, actual = map(_external_contour_mask, (closed, projected))
+    if not np.any(target) or not np.any(actual):
+        return 0.0, 0.0, False
+    recall = _distance_to_ink(actual)[target > 0]
+    precision = _distance_to_ink(target)[actual > 0]
+    r, p = (float(np.mean(values <= tau)) for values in (recall, precision))
+    aligned = min(r, p) >= .95 and max(np.percentile(recall, 90), np.percentile(precision, 90)) <= tau
+    return r, p, bool(aligned)
+
+
+def _measure_view(
+    ink: _KnownInk, frame: RenderFrame | None,
+) -> tuple[_ChamferCrop, np.ndarray, bool]:
     lower = np.array([ink.box.x, ink.box.y])
     upper = lower + (ink.box.w, ink.box.h)
-    paths = [_mapped(vertices, frame) for vertices, _ in ink.paths] if frame else []
+    paths = [_mapped(vertices, frame) for vertices, kind in ink.paths if kind != "center"] if frame else []
     overflow = False
     if paths:
         vertices = np.concatenate(paths)
@@ -373,7 +415,11 @@ def _metrics(ink: _KnownInk, frame: RenderFrame | None) -> ViewChamferMetrics:
         lower = np.maximum(wanted_lower, lower - margin).astype(int)
         upper = np.minimum(wanted_upper, upper + margin).astype(int)
     crop = _ChamferCrop(ink, lower, upper)
-    projected = crop.rasterize(paths)
+    return crop, crop.rasterize(paths), overflow
+
+
+def _metrics(ink: _KnownInk, frame: RenderFrame | None, *, geometry_only: bool = False) -> ViewChamferMetrics:
+    crop, projected, overflow = _measure_view(ink, frame)
     recall, precision = crop.distances(projected)
     missed_mask = crop.obs > 0
     extra_mask = projected > 0
@@ -388,13 +434,32 @@ def _metrics(ink: _KnownInk, frame: RenderFrame | None) -> ViewChamferMetrics:
         precision = np.array([crop.penalty])
     recall_coverage, precision_coverage = (float(np.mean(d <= ink.tau)) for d in (recall, precision))
     recall_p90, precision_p90 = (float(np.percentile(d, 90)) for d in (recall, precision))
+    style = LineStyleReport()
+    flipped_paths = []
+    if frame is not None and not geometry_only:
+        a, b, x, c, d, y = frame.to_matrix_2x3()
+        local_frame = frame.model_copy(update={"matrix": (a, b, x - ink.box.x, c, d, y - ink.box.y)})
+        style = evaluate_view_line_styles(
+            ink.obs, ink.paths, local_frame, partial_known=ink.partial, stroke_width_px=ink.width,
+        )
+        flipped_paths = [[(px + ink.box.x, py + ink.box.y) for px, py in points]
+                         for points in style.mismatched_polylines]
+    outer_recall, outer_precision, outer_aligned = (
+        (0.0, 0.0, False) if geometry_only else _outer_coverage(crop.obs, projected, ink.tau)
+    )
     return ViewChamferMetrics(
         view=ink.view, tau_px=ink.tau, partial_known=ink.partial,
         recall_coverage=recall_coverage, precision_coverage=precision_coverage,
         recall_p90_px=recall_p90, precision_p90_px=precision_p90,
         recall_mean_px=float(recall.mean()), precision_mean_px=float(precision.mean()),
         max_extra_span_px=extra_span, max_missed_span_px=missed_span,
-        passed=max(extra_span, missed_span) <= limit
+        style_mismatch_ratio=style.style_mismatch_ratio,
+        solid_on_dashed_count=style.solid_on_dashed_count,
+        dashed_on_solid_count=style.dashed_on_solid_count,
+        outer_recall_coverage=outer_recall, outer_precision_coverage=outer_precision,
+        outer_aligned=outer_aligned and not overflow,
+        polarity_flipped_polylines=flipped_paths, style_feedback_notes=style.feedback_notes,
+        passed=style.style_mismatch_ratio <= .08 and max(extra_span, missed_span) <= limit
         and recall_coverage >= .85 and recall_p90 <= ink.tau and (
             ink.partial or (precision_coverage >= .85 and precision_p90 <= ink.tau)),
     )
@@ -515,7 +580,7 @@ def _align_known_ink(known_ink: list[_KnownInk], max_anisotropic_ratio: float) -
             for crop in crops:
                 ink = crop.ink
                 transform = transforms[ink.view]
-                paths = [_mapped(vertices, transform) for vertices, _ in ink.paths]
+                paths = [_mapped(vertices, transform) for vertices, kind in ink.paths if kind != "center"]
                 recall, precision = crop.distances(crop.rasterize(paths))
                 if ink.partial:
                     distances.append(float(recall.mean()))
@@ -544,7 +609,7 @@ def _align_known_ink(known_ink: list[_KnownInk], max_anisotropic_ratio: float) -
                       uniform_parameters[:center_count], True)]
     if np.all((estimated_factors > .1) & (estimated_factors <= 4)):
         candidates.append(fit(estimated_factors, initial_centers(estimated), True))
-    uniform_passes = all(_metrics(ink, uniform[ink.view]).passed for ink in inks)
+    uniform_passes = all(_metrics(ink, uniform[ink.view], geometry_only=True).passed for ink in inks)
     for fitted, loss, _ in sorted(candidates, key=lambda candidate: candidate[1]):
         ratio = next(iter(fitted.values())).anisotropic_scan_ratio
         if ratio > max_anisotropic_ratio or ratio == 1 or loss >= uniform_loss:
@@ -640,8 +705,9 @@ def derive_missing_view_frames(
 
 
 def _coverage(metrics: ViewChamferMetrics) -> float:
-    return (metrics.recall_coverage if metrics.partial_known
-            else min(metrics.recall_coverage, metrics.precision_coverage))
+    coverage = (metrics.recall_coverage if metrics.partial_known
+                else min(metrics.recall_coverage, metrics.precision_coverage))
+    return coverage * (1 - metrics.style_mismatch_ratio)
 
 
 def _quadrant_error_diagnostics(
@@ -656,17 +722,7 @@ def _quadrant_error_diagnostics(
         frame = frames.get(ink.view)
         if metrics is None or metrics.passed or frame is None or not ink.paths:
             continue
-        lower = np.array([ink.box.x, ink.box.y])
-        upper = lower + (ink.box.w, ink.box.h)
-        paths = [_mapped(vertices, frame) for vertices, _ in ink.paths]
-        verts = np.concatenate(paths)
-        margin = max(24, round(0.5 * max(ink.box.w, ink.box.h)))
-        lower = np.maximum(np.minimum(lower, np.floor(verts.min(axis=0)) - ink.width), lower - margin).astype(int)
-        upper = np.minimum(np.maximum(upper, np.ceil(verts.max(axis=0)) + ink.width + 1), upper + margin).astype(int)
-        crop = _ChamferCrop(ink, lower, upper)
-        projected = np.zeros_like(crop.obs)
-        for p in paths:
-            _draw(projected, p - crop.lower, 1, ink.width)
+        crop, projected, _ = _measure_view(ink, frame)
         if not np.any(projected) or not crop.has_obs:
             continue
         dt_proj = _distance_to_ink(projected)
@@ -688,7 +744,7 @@ def _quadrant_error_diagnostics(
         parts = []
         if not metrics.partial_known:
             extra_mask = (projected > 0) & (crop.dt_obs > ink.tau)
-            extra_note = describe(extra_mask, "EXTRA projected red/magenta edges")
+            extra_note = describe(extra_mask, "EXTRA projected red edges")
             if extra_note:
                 max_extra = float(crop.dt_obs[extra_mask].max())
                 parts.append(f"{extra_note}, max {max_extra:.1f}px outside original ink")
@@ -722,28 +778,33 @@ def verify_projections(
         metrics.passed for metrics in per_view.values())
     score = sum(_coverage(metrics) for metrics in per_view.values()) / max(1, len(set(known_views)))
 
-    if per_view:
-        worst = min(per_view.values(), key=lambda m: (m.passed, _coverage(m), -max(
-            m.recall_p90_px, 0 if m.partial_known else m.precision_p90_px) / m.tau_px))
-        gap = worst.recall_coverage - worst.precision_coverage
-        summary = (f"Worst measured view is {worst.view} ({'partial' if worst.partial_known else 'full'}). "
-                   f"recall {worst.recall_coverage:.1%}, precision {worst.precision_coverage:.1%} "
-                   f"(gap {gap:+.1%}). P90 {worst.recall_p90_px:.1f}/{worst.precision_p90_px:.1f} px "
-                   f"at {worst.tau_px:.1f} px tolerance. Scan scale ratio {ratio:.3f}.")
-        quadrant_notes = _quadrant_error_diagnostics(inks, frames, per_view)
-        if quadrant_notes:
-            summary = f"{summary} {quadrant_notes}"
-    else:
-        summary = f"No known views could be measured. Scan scale ratio {ratio:.3f}."
-    if unavailable:
-        summary += f" Missing usable regions for {', '.join(unavailable)}."
+    notes = [f"Scan scale ratio {ratio:.3f}."]
+    if not per_view:
+        notes.append("No known views could be measured.")
+    for view in unavailable:
+        notes.append(f"{view} needs-fix: missing usable region.")
     for view, metrics in per_view.items():
+        status = "passed" if metrics.passed else "needs-fix"
+        outer = "aligned, preserve outer contour" if metrics.outer_aligned else "not aligned"
+        notes.append(
+            f"{view} {status} ({'partial' if metrics.partial_known else 'full'}, outer contour {outer}). "
+            f"Recall {metrics.recall_coverage:.1%}, precision {metrics.precision_coverage:.1%} "
+            f"(gap {metrics.recall_coverage - metrics.precision_coverage:+.1%}). "
+            f"P90 {metrics.recall_p90_px:.1f}/{metrics.precision_p90_px:.1f} px "
+            f"at {metrics.tau_px:.1f} px tolerance. Outer recall/precision "
+            f"{metrics.outer_recall_coverage:.1%}/{metrics.outer_precision_coverage:.1%}. "
+            f"Polarity mismatch {metrics.style_mismatch_ratio:.1%}."
+        )
         limit = _defect_limit(metrics.tau_px)
         defects = [f"max_{kind}_span={span:.1f} px" for kind, span in (
             ("extra", metrics.max_extra_span_px), ("missed", metrics.max_missed_span_px),
         ) if span > limit]
         if defects:
-            summary += f" {view} localized defect: {', '.join(defects)} (limit {limit:.1f} px)."
+            notes.append(f"{view} localized defect: {', '.join(defects)} (limit {limit:.1f} px).")
+        notes.extend(f"{view}: {note}" for note in metrics.style_feedback_notes)
+    quadrant_notes = _quadrant_error_diagnostics(inks, frames, per_view)
+    if quadrant_notes:
+        notes.append(quadrant_notes)
 
     # A missing frame for a requested known view means alignment failed there.
     # It must not be replaced by a frame inferred for an unprinted target.
@@ -753,7 +814,7 @@ def verify_projections(
     if overlay_path is not None:
         overlay_paths.append(str(_write_overlay(layout, projections, frames, overlay_path, per_view)))
     return VerificationReport(passed=passed, score=score, per_view=per_view, render_frames=frames,
-                              anisotropic_scan_ratio=ratio, summary=summary, overlay_paths=overlay_paths)
+                              anisotropic_scan_ratio=ratio, summary="\n".join(notes), overlay_paths=overlay_paths)
 
 
 def _lengths(vertices: np.ndarray) -> np.ndarray:
@@ -773,12 +834,30 @@ def _draw_dashed(image, vertices, color, width):
         _draw(image, np.vstack((ends[0], interior, ends[1])), color, width)
 
 
+def _paint_difference(image, crop, projected, metrics, *, drawn_projection=None):
+    observed = crop.obs > 0
+    predicted = projected > 0
+    missed = observed if not np.any(predicted) else observed & (_distance_to_ink(projected) > metrics.tau_px)
+    extra = predicted if not crop.has_obs else predicted & (crop.dt_obs > metrics.tau_px)
+    image[observed | (predicted & ~extra)] = (96, 96, 96)
+    image[cv2.dilate(missed.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0] = _MISSED_BLUE
+    if not metrics.partial_known:
+        if drawn_projection is not None:
+            extra &= drawn_projection > 0
+        image[cv2.dilate(extra.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0] = _EXTRA_RED
+    for points in metrics.polarity_flipped_polylines:
+        _draw(image, np.asarray(points) - crop.lower, _POLARITY_AMBER, 3)
+
+
 def _write_overlay(layout, projections, frames, out_path, metrics) -> Path:
     obs = layout.clean_binary_mask
     if not obs.size:
         raise ValueError("Cannot render an overlay for an empty image")
     image = np.full((*obs.shape, 3), 255, dtype=np.uint8)
-    image[obs > 0] = (220, 90, 40)
+    image[obs > 0] = (96, 96, 96)
+    inks = {ink.view: ink for ink in _known_ink(
+        projections, layout, list(metrics), [view for view, m in metrics.items() if m.partial_known],
+    )}
     for view in _VIEWS:
         frame = frames.get(view)
         view_metrics = metrics.get(view)
@@ -786,12 +865,31 @@ def _write_overlay(layout, projections, frames, out_path, metrics) -> Path:
             continue
         box = _target_box(layout.layout, view)
         vertices_for_label = []
-        if frame is not None:
-            for vertices, dashed in _paths(projections.get(view, {})):
+        if view_metrics is not None and view in inks:
+            crop, projected, _ = _measure_view(inks[view], frame)
+            diff = np.full((*crop.obs.shape, 3), 255, dtype=np.uint8)
+            drawn = np.zeros_like(projected)
+            if frame is not None:
+                for vertices, kind in inks[view].paths:
+                    if kind != "center":
+                        draw = _draw_dashed if kind == "dashed" else _draw
+                        draw(drawn, _mapped(vertices, frame) - crop.lower, 1, inks[view].width)
+            _paint_difference(diff, crop, projected, view_metrics, drawn_projection=drawn)
+            start = np.maximum(crop.lower, 0)
+            end = np.minimum(crop.upper, obs.shape[::-1])
+            x, y = start
+            right, bottom = end
+            x0, y0 = start - crop.lower
+            x1, y1 = end - crop.lower
+            local = diff[y0:y1, x0:x1]
+            changed = np.any(local != 255, axis=2)
+            image[y:bottom, x:right][changed] = local[changed]
+        elif frame is not None:
+            for vertices, kind in _paths(projections.get(view, {})):
                 pixel_vertices = _mapped(vertices, frame)
                 vertices_for_label.append(pixel_vertices)
-                draw = _draw_dashed if dashed else _draw
-                draw(image, pixel_vertices, (40, 40, 230), 1)
+                draw = _draw_dashed if kind != "solid" else _draw
+                draw(image, pixel_vertices, (96, 96, 96), 1)
         if box is None:
             if not vertices_for_label:
                 continue
@@ -802,7 +900,8 @@ def _write_overlay(layout, projections, frames, out_path, metrics) -> Path:
         if view_metrics is not None:
             m = view_metrics
             label += (f" R {m.recall_coverage:.0%} P {m.precision_coverage:.0%}"
-                      f" P90 {m.recall_p90_px:.1f}/{m.precision_p90_px:.1f}px")
+                      f" P90 {m.recall_p90_px:.1f}/{m.precision_p90_px:.1f}px"
+                      f" flip {m.style_mismatch_ratio:.0%}")
         font, size = cv2.FONT_HERSHEY_SIMPLEX, .4
         text_width, _ = cv2.getTextSize(label, font, size, 1)[0]
         anchor = (max(0, min(round(x), obs.shape[1] - text_width - 1)),
@@ -840,12 +939,14 @@ def render_view_highlight_overlays(
         metrics = per_view.get(ink.view)
         if frame is None or metrics is None or not ink.paths:
             continue
-        paths = [(_mapped(vertices, frame), dashed) for vertices, dashed in ink.paths]
+        paths = [(_mapped(vertices, frame), kind) for vertices, kind in ink.paths]
         verts = np.concatenate([vertices for vertices, _ in paths])
         pad = max(24, round(0.15 * max(ink.box.w, ink.box.h)))
-        lower = np.minimum(np.array([ink.box.x, ink.box.y]), np.floor(verts.min(axis=0)).astype(int)) - pad
-        upper = np.maximum(np.array([ink.box.x + ink.box.w, ink.box.y + ink.box.h]),
-                           np.ceil(verts.max(axis=0)).astype(int)) + pad
+        start = np.array([ink.box.x, ink.box.y])
+        end = start + (ink.box.w, ink.box.h)
+        margin = 2 * max(ink.box.w, ink.box.h)
+        lower = np.maximum(np.minimum(start, np.floor(verts.min(axis=0))) - pad, start - margin).astype(int)
+        upper = np.minimum(np.maximum(end, np.ceil(verts.max(axis=0))) + pad, end + margin).astype(int)
         crop = _ChamferCrop(ink, lower, upper)
         projected = np.zeros_like(crop.obs)
         target = np.full((*crop.obs.shape, 3), 255, dtype=np.uint8)
@@ -856,32 +957,19 @@ def render_view_highlight_overlays(
         raw = layout.clean_binary_mask[y:y + ink.box.h, x:x + ink.box.w]
         target_view = target[dy:dy + ink.box.h, dx:dx + ink.box.w]
         target_view[raw > 0] = (25, 25, 25)
-        for vertices, dashed in paths:
+        for vertices, kind in paths:
             local = vertices - lower
-            _draw(projected, local, 1, ink.width)
-            if dashed:
+            if kind != "center":
+                _draw(projected, local, 1, ink.width)
+            if kind != "solid":
                 _draw_dashed(generated, local, (80, 80, 80), ink.width)
             else:
                 _draw(generated, local, (25, 25, 25), ink.width)
-        dt_proj = _distance_to_ink(projected) if np.any(projected) else np.full_like(crop.obs, crop.penalty, dtype=np.float32)
-        dt_obs = crop.dt_obs if crop.dt_obs is not None else np.full_like(crop.obs, crop.penalty, dtype=np.float32)
-
-        matched_obs = (crop.obs > 0) & (dt_proj <= ink.tau)
-        missed_obs = (crop.obs > 0) & (dt_proj > ink.tau)
-        diff[matched_obs] = (210, 180, 155)
-        if np.any(missed_obs):
-            missed_thick = cv2.dilate(missed_obs.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
-            diff[missed_thick] = (235, 90, 10)
-
-        matched_proj = (projected > 0) & (dt_obs <= ink.tau)
-        extra_proj = (projected > 0) & (dt_obs > ink.tau)
-        diff[matched_proj] = (45, 165, 45)
-        if np.any(extra_proj) and not metrics.partial_known:
-            extra_thick = cv2.dilate(extra_proj.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-            diff[extra_thick] = (170, 20, 245)
+        _paint_difference(diff, crop, projected, metrics)
 
         summary = (f"{ink.view.upper()} R={metrics.recall_coverage:.0%} P={metrics.precision_coverage:.0%} "
-                   f"P90={metrics.recall_p90_px:.1f}/{metrics.precision_p90_px:.1f}px")
+                   f"P90={metrics.recall_p90_px:.1f}/{metrics.precision_p90_px:.1f}px "
+                   f"Polarity={metrics.style_mismatch_ratio:.0%}")
         board = _comparison_board(target, generated, diff, summary, min_side)
         ok, encoded = cv2.imencode(".png", board)
         if not ok:
@@ -892,7 +980,7 @@ def render_view_highlight_overlays(
             prefix = "comparison" if round_index is None else f"comparison_round_{round_index}"
             (destination / f"{prefix}_{ink.view}.png").write_bytes(data)
         overlays.append((f"3-panel comparison for {summary} | TARGET original drawing | "
-                         "GENERATED current 3D HLR | DIFF green match, magenta extra, blue missed", data))
+                         "GENERATED current 3D HLR | DIFF blue missed, red extra, amber polarity flip", data))
     return overlays
 
 
@@ -909,7 +997,7 @@ def _comparison_board(
     board[band_height:band_height + label_height] = (248, 248, 248)
     font = cv2.FONT_HERSHEY_SIMPLEX
     cv2.putText(board, summary, (10, 21), font, .55, (30, 30, 30), 1, cv2.LINE_AA)
-    labels = ("TARGET (Original)", "GENERATED (3D HLR)", "DIFF (Green/Magenta/Blue)")
+    labels = ("TARGET (Original)", "GENERATED (3D HLR)", "DIFF (Blue/Red/Amber)")
     interpolation = cv2.INTER_NEAREST if scale >= 1 else cv2.INTER_AREA
     dy = band_height + label_height + (side - h) // 2
     for index, (label, panel) in enumerate(zip(labels, (target, generated, diff))):
@@ -928,9 +1016,10 @@ def render_diagnostic_overlay(
     frames: Mapping[OrthoViewName, RenderFrame],
     out_path: str | Path,
 ) -> Path:
-    """Write a blue-observed, red-projected diagnostic in source pixels."""
+    """Write missed, extra and polarity-flipped geometry in source pixels."""
+    partials = [region.view for region in layout.layout.view_regions if region.ink_status == "partial"]
     metrics = {ink.view: _metrics(ink, frames[ink.view])
-               for ink in _known_ink(projections, layout, list(frames), ())
+               for ink in _known_ink(projections, layout, list(frames), partials)
                if ink.ink_bounds is not None}
     return _write_overlay(layout, projections, frames, out_path, metrics)
 

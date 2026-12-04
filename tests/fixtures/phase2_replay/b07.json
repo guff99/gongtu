@@ -1,0 +1,18 @@
+{
+  "archive": {"path":"outputs/phase2_tier2_blind18/b07/solution.json","sha256":"42044cdac1d52556c34c6fc712e82bb5ba58c5b1d5ab46e34caa109824b2320c","status":"calibration_conflict","reason":"K (x) differs by 26.10 px (limit 16.50 px)"},
+  "anchors": [
+    {"id":"A_front","label":"A","view":"front","raw_px":[197.0,406.0],"snapped_px":[194.69227594136873,413.95134808176095],"snap_delta_px":8.27946415223287,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"A_top","label":"A","view":"top","raw_px":[197.0,611.0],"snapped_px":[196.80665674487838,617.4176803264885],"snap_delta_px":6.420592058938061,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"B_front","label":"B","view":"front","raw_px":[500.0,352.0],"snapped_px":[501.820919061441,357.2388706713644],"snap_delta_px":5.546306170741128,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"B_top","label":"B","view":"top","raw_px":[500.0,658.0],"snapped_px":[501.04680088337744,663.4845316319859],"snap_delta_px":5.583536452078864,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"C_front","label":"C","view":"front","raw_px":[395.0,284.0],"snapped_px":[394.99020494839084,286.4697100375834],"snap_delta_px":2.469729461454489,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"C_top","label":"C","view":"top","raw_px":[395.0,878.0],"snapped_px":[394.9411738910794,885.6670678983239],"snap_delta_px":7.6672935686981445,"status":"snapped","feature_kind":"intersection","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"K_front","label":"K","view":"front","raw_px":[365.0,153.0],"snapped_px":[391.0952380952381,113.56140350877193],"snap_delta_px":47.29021404524483,"status":"snapped","feature_kind":"isolated_point","object_id":null,"hidden_bracket":false,"fitted_radius_px":null},
+    {"id":"K_top","label":"K","view":"top","raw_px":[365.0,693.0],"snapped_px":[365.0,700.0],"snap_delta_px":7.0,"status":"snapped","feature_kind":"isolated_point","object_id":null,"hidden_bracket":false,"fitted_radius_px":null}
+  ],
+  "route_decision": {"route":"descriptive_geometry","confidence":0.95,"given_views":["front","top"],"target_views":[],"partial_known_views":[],"subtask_specs":[{"id":"s1","kind":"geometry","target_view":null,"object_id":"KH","fill_slot":null,"method":"change_of_planes","trace_required":true,"description":"求点K到一般位置平面ABC的垂线，作出垂足H的两面投影h、h'，保留求实长的作图痕迹（换面法使平面ABC积聚为直线）。"},{"id":"s2","kind":"text","target_view":null,"object_id":"KH","fill_slot":"KH 的实长 (mm)","method":null,"trace_required":false,"description":"用图示标尺(31.7 mm)校准，填写KH实距，精确至0.1 mm。"}],"problem_summary":"已知一般位置平面ABC及点K的两面投影，求点K到平面ABC的实距并标注垂足H，比例1:1，保留作图痕迹，填写KH实长(mm)。","reason":"任务为命名点到平面的距离与垂足构造，属实长/换面法的描述几何题，非实体视图或零件图。"},
+  "stage": "calibration",
+  "operation": "point_plane_distance",
+  "max_conflict_px": 16.5,
+  "top_x_offset_px": 0.0
+}

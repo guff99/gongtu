@@ -151,13 +151,19 @@ def validate_cadquery_code(code: str, *, max_bytes: int = 32768, max_nodes: int 
         if len(nodes) > max_nodes:
             return AstGuardResult(False, [f"Source exceeds the {max_nodes}-node AST limit"])
 
-    entries = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "build_model"]
     violations = []
-    if len(entries) != 1 or any(
-        (args := entry.args).posonlyargs or args.args or args.kwonlyargs or args.vararg or args.kwarg
-        for entry in entries
-    ):
-        violations.append("Expected a single top-level def build_model() with no parameters")
+    for name, params in (("build_model", []), ("build_base_envelope", []), ("apply_features", ["base"])):
+        entries = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+        if not entries and name != "build_model":
+            continue
+        if len(entries) != 1 or any(
+            (args := entry.args).posonlyargs or args.kwonlyargs or args.vararg or args.kwarg
+            or args.defaults or [arg.arg for arg in args.args] != params
+            for entry in entries
+        ):
+            signature = f"def {name}({', '.join(params)})"
+            violations.append(f"Expected a single top-level {signature}"
+                              + (" with no parameters" if not params else ""))
     for node in nodes:
         message = _violation(node)
         if message:

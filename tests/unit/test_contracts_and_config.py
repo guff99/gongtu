@@ -166,6 +166,10 @@ def test_config_defaults(clean_config_env):
     assert load_config().model_dump() == {
         "llm_base_url": None,
         "llm_api_key": None,
+        "fast_llm_base_url": None,
+        "fast_llm_api_key": None,
+        "strong_llm_base_url": None,
+        "strong_llm_api_key": None,
         "fast_vlm_model": "qwen3-vl-flash",
         "fast_vlm_thinking": False,
         "fast_vlm_timeout_s": 15,
@@ -175,6 +179,9 @@ def test_config_defaults(clean_config_env):
         "max_refinement_rounds": 2,
         "sandbox_timeout_s": 25,
         "sandbox_memory_mb": 2048,
+        "solid_best_of_n": 1,
+        "solid_draft_temperature": 0.6,
+        "enable_guide_overlay": True,
         "enable_deskew": False,
     }
 

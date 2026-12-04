@@ -9,7 +9,7 @@ from typing import Literal
 
 import cv2
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gongtu_v2.contracts import BBox, MiterLine45, OrthoViewName
 
@@ -22,11 +22,28 @@ class RawAnchor(BaseModel):
     id: str
     label: str
     view: OrthoViewName
-    approx_px: tuple[float, float]
+    approx_px: tuple[float, float] | None = None
+    candidate_ids: list[str] = Field(default_factory=list, max_length=3)
+    candidate_probs: list[float] = Field(default_factory=list, max_length=3)
     kind: Literal["vertex", "endpoint", "intersection", "isolated_point", "axis_point", "circle_center"] = "vertex"
     object_id: str | None = None
     hidden_bracket: bool = False
     radius_hint_px: float | None = Field(default=None, gt=0)
+
+
+    @model_validator(mode="after")
+    def validate_choices(self):
+        if self.approx_px is None and not self.candidate_ids:
+            raise ValueError("An anchor needs candidate_ids or approx_px")
+        if len(set(self.candidate_ids)) != len(self.candidate_ids) or any(
+            len(value) != 2 or not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 40
+            for value in self.candidate_ids
+        ):
+            raise ValueError("Candidate IDs must be unique two-digit IDs from 01 through 40")
+        if self.candidate_probs and (len(self.candidate_probs) != len(self.candidate_ids)
+                                     or any(not 0 <= p <= 1 for p in self.candidate_probs)):
+            raise ValueError("candidate_probs must give one probability in [0, 1] per candidate")
+        return self
 
 
 class SnappedAnchor(BaseModel):
@@ -247,10 +264,15 @@ def snap_anchor(
     if radius <= 0:
         raise ValueError("radius_px must be positive")
     raw = anchor.approx_px
+    if raw is None:
+        raise ValueError("Local snapping requires approx_px")
     x, y = raw
     hint = anchor.radius_hint_px if anchor.kind == "circle_center" else None
     # The center must be in range, while its circumference may extend farther.
-    window = radius if hint is None else radius + hint + max(3., .25 * hint)
+    window = radius
+    if anchor.kind == "circle_center":
+        extent = max(height, width) * .55 if hint is None else hint + max(3., .25 * hint)
+        window += extent
     left, top = max(0, floor(x - window)), max(0, floor(y - window))
     right, bottom = min(width, ceil(x + window) + 1), min(height, ceil(y + window) + 1)
     best = None
@@ -305,11 +327,38 @@ def snap_anchor(
     )
 
 
+@dataclass(frozen=True)
+class LinearAnchorConstraint:
+    """An equality in pixel coordinates, keyed by (anchor index, pixel axis)."""
+
+    terms: tuple[tuple[int, int, float], ...]
+    value: float = 0.
+
+
+def _project_constraints(coords, constraints, scales):
+    if not constraints:
+        return coords
+    matrix = np.zeros((len(constraints), coords.size))
+    values = np.array([row.value for row in constraints])
+    for i, row in enumerate(constraints):
+        for index, axis, coefficient in row.terms:
+            matrix[i, 2 * index + axis] += coefficient
+    flat = coords.ravel()
+    normalized = matrix * scales.ravel()
+    correction = np.linalg.lstsq(normalized, values - matrix @ flat, rcond=None)[0]
+    projected = flat + correction * scales.ravel()
+    if np.max(abs(matrix @ projected - values)) >= 1e-9:
+        raise ValueError("Incompatible linear anchor constraints")
+    return projected.reshape(coords.shape)
+
+
 def adjust_orthographic_anchors(
     anchors: Sequence[SnappedAnchor], *, max_conflict_px: float = 12.0,
     miter: MiterLine45 | None = None, top_x_offset_px: float = 0.0,
+    use_relative_depth: bool = False,
+    linear_constraints: Sequence[LinearAnchorConstraint] = (),
 ) -> AlignmentReport:
-    """Equalize shared axes and measure the largest pre-adjustment disagreement."""
+    """Measure disagreements, then project all active equalities in one solve."""
     if not isfinite(max_conflict_px) or max_conflict_px < 0:
         raise ValueError("max_conflict_px must be finite and nonnegative")
     if miter is not None and miter.slope <= 0:
@@ -319,8 +368,6 @@ def adjust_orthographic_anchors(
         if anchor.status == "snapped":
             groups[anchor.object_id, anchor.label][anchor.view].append(i)
 
-    # Each measurement is (view, pixel axis, origin, scale). Depth residuals
-    # are expressed in the left view's horizontal pixels.
     axes = [
         ("x", ("front", 0, 0., 1.), ("top", 0, top_x_offset_px, 1.)),
         ("z", ("front", 1, 0., 1.), ("left", 1, 0., 1.)),
@@ -328,30 +375,47 @@ def adjust_orthographic_anchors(
     if miter is not None:
         axes.append(("depth", ("top", 1, miter.y_ox, miter.slope), ("left", 0, miter.x_oz, 1.)))
 
-    coords = [list(a.snapped_px) for a in anchors]
-    residuals = {}
-    max_residual = 0.0
-    worst = ""
+    coords = np.array([a.snapped_px for a in anchors], dtype=float).reshape(-1, 2)
+    scales = np.ones_like(coords)
+    if miter is not None:
+        scales[[i for i, a in enumerate(anchors) if a.view == "top"], 1] = miter.slope
+    residuals, orthographic, depth = {}, [], []
+    max_residual, worst = 0., ""
+
+    def record(key, name, residual):
+        nonlocal max_residual, worst
+        residuals[key] = max(residuals[key], residual)
+        if residual > max_residual:
+            max_residual, worst = residual, f"{key} ({name})"
+
     for (object_id, label), views in groups.items():
         key = label if object_id is None else f"{object_id}:{label}"
-        residuals[key] = 0.0
+        residuals[key] = 0.
         for name, a, b in axes:
             if a[0] not in views or b[0] not in views:
                 continue
             measurements = [
-                (i, index, origin, scale, (anchors[i].snapped_px[index] - origin) / scale)
-                for view, index, origin, scale in (a, b) for i in views[view]
+                (i, axis, origin, scale, (coords[i, axis] - origin) / scale)
+                for view, axis, origin, scale in (a, b) for i in views[view]
             ]
-            low = min(row[-1] for row in measurements)
-            high = max(row[-1] for row in measurements)
-            residual = high - low
-            residuals[key] = max(residuals[key], residual)
-            if residual > max_residual:
-                max_residual = residual
-                worst = f"{key} ({name})"
-            midpoint = low + residual / 2
-            for i, index, origin, scale, _ in measurements:
-                coords[i][index] = origin + scale * midpoint
+            record(key, name, float(np.ptp([entry[-1] for entry in measurements])))
+            i, axis, origin, scale, _ = measurements[0]
+            for j, other_axis, other_origin, other_scale, _ in measurements[1:]:
+                orthographic.append(LinearAnchorConstraint(
+                    ((i, axis, 1 / scale), (j, other_axis, -1 / other_scale)),
+                    origin / scale - other_origin / other_scale,
+                ))
+        if miter is None and use_relative_depth and views["top"] and views["left"]:
+            t, l = views["top"][0], views["left"][0]
+            depth.append((key, t, l, coords[t, 1] - coords[l, 0]))
+
+    for (a, ta, la, ra), (b, tb, lb, rb) in combinations(depth, 2):
+        record(a, "relative depth", abs(float(ra - rb)))
+        record(b, "relative depth", abs(float(ra - rb)))
+    if depth:
+        _, ta, la, _ = depth[0]
+        orthographic.extend(LinearAnchorConstraint(((ta, 1, 1.), (la, 0, -1.), (tb, 1, -1.), (lb, 0, 1.)))
+                           for _, tb, lb, _ in depth[1:])
 
     if max_residual > max_conflict_px:
         return AlignmentReport(
@@ -359,9 +423,14 @@ def adjust_orthographic_anchors(
             adjusted_anchors=list(anchors),
             reason=f"{worst} differs by {max_residual:.2f} px (limit {max_conflict_px:.2f} px)",
         )
+    try:
+        coords = _project_constraints(coords, [*orthographic, *linear_constraints], scales)
+    except ValueError as exc:
+        return AlignmentReport(ok=False, max_residual_px=max_residual, residuals_by_label=residuals,
+                               adjusted_anchors=list(anchors), reason=str(exc))
     adjusted = [
         anchor if tuple(point) == anchor.snapped_px else anchor.model_copy(update={
-            "snapped_px": tuple(point), "snap_delta_px": dist(anchor.raw_px, point),
+            "snapped_px": tuple(point.tolist()), "snap_delta_px": dist(anchor.raw_px, point),
         })
         for anchor, point in zip(anchors, coords)
     ]

@@ -511,23 +511,30 @@ def _ink_mask(gray: np.ndarray) -> np.ndarray:
 
 
 def recognize_views(
-    path: str | Path, *, first_angle: bool = True, filter_text: bool = True,
+    source: str | Path | np.ndarray, *, first_angle: bool = True, filter_text: bool = True,
     isolate_guides: bool = True, debug_dir: str | Path | None = None,
 ) -> LoadedViewLayout:
     """Locate views and expose grayscale crops and geometry ink in original pixels."""
-    path = Path(path)
     projection = "first_angle" if first_angle else "unknown"
-    try:
-        with Image.open(path) as image:
-            gray = np.asarray(image.convert("L"))
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        empty = np.empty((0, 0), dtype=np.uint8)
-        layout = ProblemViewLayout(
-            image=path.name, width=0, height=0, projection_convention=projection,
-            layout_evidence=LayoutEvidence(filter_text=filter_text, isolate_guides=isolate_guides),
-            warnings=[f"image_read_failed: {exc}"],
-        )
-        return LoadedViewLayout(layout, empty, empty, empty, {})
+    if isinstance(source, np.ndarray):
+        if source.ndim != 2 or source.dtype != np.uint8 or not source.size:
+            raise ValueError("Expected a nonempty 2D uint8 grayscale image")
+        gray = source
+        image_name = "grayscale.png"
+    else:
+        path = Path(source)
+        image_name = path.name
+        try:
+            with Image.open(path) as image:
+                gray = np.asarray(image.convert("L"))
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            empty = np.empty((0, 0), dtype=np.uint8)
+            layout = ProblemViewLayout(
+                image=image_name, width=0, height=0, projection_convention=projection,
+                layout_evidence=LayoutEvidence(filter_text=filter_text, isolate_guides=isolate_guides),
+                warnings=[f"image_read_failed: {exc}"],
+            )
+            return LoadedViewLayout(layout, empty, empty, empty, {})
     h, w = gray.shape
     rw, rh = _working_size(w, h)
     foreground = _ink_mask(gray)
@@ -633,7 +640,7 @@ def recognize_views(
             clean[box.y:box.y + box.h, box.x:box.x + box.w] = 0
 
     layout = ProblemViewLayout(
-        image=path.name, width=w, height=h, projection_convention=projection,
+        image=image_name, width=w, height=h, projection_convention=projection,
         view_regions=view_regions, layout_evidence=evidence, split_evidence=split_evidence,
         warnings=[] if regions else ["no_confirmed_printed_region"],
     )
