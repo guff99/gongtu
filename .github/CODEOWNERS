@@ -1,0 +1,4 @@
+# 复制自 AERIAL-Lab/team-standards 的 templates/CODEOWNERS.example
+# 所有文件统一交给审核组，包括本文件与 CI 配置。
+# 团队的可见性与 write 权限由管理员在组织设置中维护。
+* @AERIAL-Lab/reviewers
