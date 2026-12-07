@@ -75,6 +75,21 @@ def test_leakage_checks_image_and_topology_independently(tmp_path):
     }
 
 
+def test_dedup_prefers_final_exam_under_blind_data_dir(tmp_path, monkeypatch):
+    from training.dedup_check import heldout_directories
+
+    checkout = tmp_path / "checkout"
+    blind = checkout / "data"
+    exam = blind / "eval/final_exam"
+    exam.mkdir(parents=True)
+    (checkout / "gongtu-agent/data/eval/final_exam").mkdir(parents=True)
+    working_dir = checkout / "training"
+    working_dir.mkdir()
+    monkeypatch.chdir(working_dir)
+
+    assert heldout_directories(blind) == [blind, exam]
+
+
 def test_final_exam_checkout_relative_problem_paths(tmp_path):
     from training.dedup_check import HeldOutIndex
 

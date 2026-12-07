@@ -32,3 +32,17 @@ Regenerate the local benchmark with `uv run python scripts/generate_blind_100.py
 Route 1 uses the printed scale bar for physical distances. A scale label in
 text or structured extraction needs a bar with two measurable ticks on the
 page. Inverse distance problems without that evidence return `blocked_scale`.
+
+## Final-17 offline grading
+
+Place the exam assets in `data/eval/final_exam/` and the independent scorer in
+`app/grading/`. From the repository root, rescore saved `solution.json` files
+in the run's per-task directories.
+
+```powershell
+uv run gongtu eval --benchmark-root . --dataset-type final_exam --out outputs/final17 --score-only
+```
+
+The scorer writes `eval_report.json` and `summary.html` to the run directory.
+For an external benchmark checkout, pass its path as `--benchmark-root` and
+keep the run directory outside that checkout.

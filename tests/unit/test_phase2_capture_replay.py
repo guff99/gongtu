@@ -267,8 +267,7 @@ def replay_page():
         key = task, capture_kind
         if key not in pages:
             fixture = extraction_capture(task, capture_kind)
-            root = ROOT if task.startswith("b") else ROOT.with_name("gongtu-agent")
-            problem = root / fixture["problem_path"]
+            problem = ROOT / fixture["problem_path"]
             image = problem.read_bytes()
             assert sha256(image).hexdigest() == fixture["problem_sha256"]
             pages[key] = image, recognize_views(problem)
@@ -375,9 +374,9 @@ def test_debug2_scale_bar_measures_printed_ticks_and_rejects_tick_free_ink(repla
     _, loaded = replay_page("b07", "debug2")
     measure = pipeline._measure_printed_scale_bar_px
     assert measure(loaded) == pytest.approx(153, abs=1)
-    exam = ROOT.with_name("gongtu-agent") / "data/eval/final_exam"
+    exam = ROOT / "data/eval/final_exam"
     task = next(task for task in read_json(exam / "tasks.json")["tasks"] if task["id"] == "q05")
-    assert measure(recognize_views(ROOT.with_name("gongtu-agent") / task["problem_path"])) is None
+    assert measure(recognize_views(ROOT / task["problem_path"])) is None
     assert measure(recognize_views(exam / "batch-2026-10-24/"
                                    "Screenshot_2026-10-24-15-31-38-287_com.tencent.mm.jpg")) is None
 

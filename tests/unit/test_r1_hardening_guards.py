@@ -293,9 +293,7 @@ def test_final_exam_marks_scale_blocked_and_symbolic_slots_for_arbitrary_task_id
 
 
 def test_final_exam_q13_blocked_scale_does_not_mask_geometry_or_visibility():
-    benchmark = Path(__file__).resolve().parents[2].with_name("gongtu-agent")
-    if not (benchmark / "data/eval/final_exam/grading/reference_geometry.json").is_file():
-        pytest.skip("Read-only Final-17 reference is unavailable")
+    benchmark = Path(__file__).resolve().parents[2]
     blocked = SolveResult(route="descriptive_geometry", status=SolveStatus.BLOCKED_SCALE)
     report = evaluate_benchmark_results(benchmark, {"q05": (blocked, None), "q13": (blocked, None)})
     assert [item["status"] for item in report["tasks"]["q13"]["items"]] == ["unanswered"] * 5

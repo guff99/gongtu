@@ -149,7 +149,8 @@ class HeldOutIndex:
 
 
 def heldout_directories(blind_dir: Path, final_exam: Path | None = None) -> list[Path]:
-    candidates = (blind_dir.parent / "final_exam", Path("data/eval/final_exam"), Path("final_exam"),
+    candidates = (blind_dir.parent / "final_exam", blind_dir / "eval" / "final_exam",
+                  Path("data/eval/final_exam"), Path("final_exam"),
                   Path("../gongtu-agent/data/eval/final_exam"))
     exam = final_exam if final_exam is not None else next((p for p in candidates if p.is_dir()), None)
     return [blind_dir, exam] if exam is not None else [blind_dir]

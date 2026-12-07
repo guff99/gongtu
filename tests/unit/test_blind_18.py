@@ -19,7 +19,7 @@ from scripts.eval_blind_18 import grade_result, score_saved_outputs
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data/eval/blind_18"
-LEGACY = ROOT.parent / "gongtu-agent/data/eval/final_exam"
+FINAL_EXAM = ROOT / "data/eval/final_exam"
 IDS = [f"b{i:02}" for i in range(1, 19)]
 ROUTE_1 = "descriptive_geometry"
 ROUTE_2 = "solid_orthographic"
@@ -307,14 +307,14 @@ def test_partial_omissions_preserve_silhouette(task_id, view):
                 assert shape.intersect(cq.Edge.makeLine(*points)).Edges(), edge
 
 
-def test_legacy_images_have_no_hash_overlap():
+def test_final_exam_images_have_no_hash_overlap():
     extensions = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff"}
-    legacy_images = [p for p in LEGACY.rglob("*") if p.is_file() and p.suffix.lower() in extensions]
-    assert len(legacy_images) >= 36, "The read-only final_exam image corpus must be present"
-    legacy_hashes = {hashlib.sha256(p.read_bytes()).digest() for p in legacy_images}
+    exam_images = [p for p in FINAL_EXAM.rglob("*") if p.is_file() and p.suffix.lower() in extensions]
+    assert len(exam_images) >= 36, "The read-only final_exam image corpus must be present"
+    exam_hashes = {hashlib.sha256(p.read_bytes()).digest() for p in exam_images}
     blind_images = [p for p in DATA.rglob("*.png")]
     assert len(blind_images) == 36
-    assert not legacy_hashes.intersection(hashlib.sha256(p.read_bytes()).digest() for p in blind_images)
+    assert not exam_hashes.intersection(hashlib.sha256(p.read_bytes()).digest() for p in blind_images)
 
 
 @pytest.mark.parametrize(("task_id", "kind"), [("b14", "bspline"), ("b16", "bezier")])

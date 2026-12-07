@@ -13,6 +13,7 @@ from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
 from gongtu_v2.adapters.lesson_builder import export_solve_lessons
 from gongtu_v2.config import AppConfig, load_config
 from gongtu_v2.contracts import RouteDecision, SolveResult, SolveStatus
+from gongtu_v2.eval.scorer import output_directory, task_directory
 from gongtu_v2.llm.client import LLMCallRecord, LLMClient
 from gongtu_v2.router.classifier import classify_problem
 from gongtu_v2.solvers.descriptive.pipeline import solve_descriptive_problem
@@ -172,11 +173,10 @@ def run_benchmark_eval(
     excluded_task_ids: Sequence[str] = (), score_only: bool = False,
 ) -> dict[str, Any]:
     """Score new solves or saved results against the same independent references."""
-    root, output = Path(benchmark_root).resolve(), Path(out_dir).resolve()
+    root = Path(benchmark_root).resolve()
+    output = output_directory(root, out_dir)
     exam = root / "data" / "eval" / "final_exam"
     grading = exam / "grading"
-    if output.is_relative_to(root) or (output / "eval_report.json").resolve().is_relative_to(root):
-        raise ValueError("Evaluation output must be outside the benchmark root")
     catalog = json.loads((exam / "tasks.json").read_text(encoding="utf-8"))
     tasks = catalog if isinstance(catalog, list) else catalog["tasks"]
     ids = {task["id"] for task in tasks}
@@ -197,12 +197,9 @@ def run_benchmark_eval(
         if task_id not in selected:
             continue
         started = perf_counter()
-        task_out = (output / task_id).resolve()
-        safe_output = (task_out.parent == output and not task_out.is_relative_to(root)
-                       and not any(entry.resolve().is_relative_to(root) for entry in task_out.glob("*")))
+        task_out = None
         try:
-            if not safe_output or Path(task_id).name != task_id:
-                raise ValueError(f"Invalid benchmark task output path for {task_id!r}")
+            task_out = task_directory(output, task_id)
             problem = (root / task["problem_path"]).resolve()
             if (not problem.is_relative_to(root) or problem.is_relative_to(grading)
                     or problem.is_relative_to(root / "app" / "grading")):
@@ -222,7 +219,7 @@ def run_benchmark_eval(
                                               export_html=export_html, task_title=task.get("title_summary", ""))
         except Exception as error:
             result = _kernel_failure(error)
-            if safe_output and not score_only:
+            if task_out is not None and not score_only:
                 try:
                     task_out.mkdir(parents=True, exist_ok=True)
                     _save_solution(result, task_out, started)

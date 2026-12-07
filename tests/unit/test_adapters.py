@@ -268,13 +268,12 @@ def _write_benchmark_grading(benchmark, slots):
     grading = benchmark / "app" / "grading"
     data = benchmark / "data" / "eval" / "final_exam" / "grading"
     repo_root = Path(__file__).resolve().parents[2]
-    candidates = [repo_root.parent / "gongtu-agent" / "app" / "grading"]
+    candidates = [repo_root / "app" / "grading", repo_root.parent / "gongtu-agent" / "app" / "grading"]
     if env_root := os.environ.get("GONGTU_BENCHMARK_ROOT"):
         candidates.append(Path(env_root) / "app" / "grading")
     filenames = ("score_task.py", "registration.py")
     references = next((path for path in candidates if all((path / name).is_file() for name in filenames)), None)
-    if references is None:
-        pytest.skip("Read-only gongtu-agent grading scorer not available on this host")
+    assert references is not None, "Install the independent scorer under app/grading"
     grading.mkdir(parents=True)
     data.mkdir(parents=True)
     for name in filenames:

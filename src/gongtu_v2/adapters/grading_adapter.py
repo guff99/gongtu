@@ -261,6 +261,10 @@ def _benchmark_scorer(root):
     # The benchmark has a relative registration import and dataclasses. Use a
     # temporary private package so an unrelated app package cannot affect scoring.
     grading = root.resolve() / "app" / "grading"
+    if not grading.is_dir():
+        local_grading = Path(__file__).resolve().parents[3] / "app" / "grading"
+        if local_grading.is_dir():
+            grading = local_grading
     package_name = f"_gongtu_benchmark_{uuid4().hex}"
     package = ModuleType(package_name)
     package.__path__ = []
@@ -274,7 +278,7 @@ def _benchmark_scorer(root):
             sys.modules[qualified] = module
             modules[name] = module
             loader.exec_module(module)
-        yield modules["score_task"]
+        yield modules["score_task"], grading.parent.parent
     finally:
         for name in ("registration", "score_task"):
             sys.modules.pop(f"{package_name}.{name}", None)
@@ -302,7 +306,11 @@ def evaluate_benchmark_results(
 ) -> dict[str, Any]:
     """Score every reference slot, keeping the layout prerequisite separate."""
     by_task = {}
-    catalog_path = benchmark_root / "data/eval/final_exam/tasks.json"
+    benchmark_root = benchmark_root.resolve()
+    exam = benchmark_root / "data/eval/final_exam"
+    if not exam.is_dir():
+        exam = benchmark_root
+    catalog_path = exam / "tasks.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig")) if catalog_path.is_file() else []
     tasks = catalog["tasks"] if isinstance(catalog, dict) else catalog
     annotations = {}
@@ -315,10 +323,16 @@ def evaluate_benchmark_results(
             annotations[task["id"]] = {"solver_status": SolveStatus.BLOCKED_SCALE.value,
                                        "grading_status": "pending", "note": blocker["reason"]}
     catalog_slots = {(task["id"], slot["id"]): slot for task in tasks for slot in task.get("subtasks", [])}
-    with _benchmark_scorer(benchmark_root) as scorer:
-        contract = scorer.load_contract()
+    with _benchmark_scorer(benchmark_root) as (scorer, scorer_root):
+        if exam == scorer_root / "data/eval/final_exam":
+            contract = scorer.load_contract()
+            reference = scorer.load_reference()
+        else:
+            grading = exam / "grading"
+            contract = scorer.load_contract(grading / "contract.json")
+            reference = scorer.load_reference(grading / "reference_geometry.json")
         slots_by_task = {}
-        for slot in scorer.load_reference()["subscores"]:
+        for slot in reference["subscores"]:
             slots_by_task.setdefault(slot["task_id"], []).append(slot)
         for task_id, slots in slots_by_task.items():
             result, layout = results_by_task.get(task_id, (None, None))

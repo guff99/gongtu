@@ -173,12 +173,13 @@ def test_q01_legacy_chinese_answers_match_exam_slots_by_entity():
     }]
 
 
-def test_q01_final_exam_uses_catalog_metadata_for_opaque_reference_slot():
+@pytest.mark.parametrize("exam_directory", [False, True])
+def test_q01_final_exam_uses_catalog_metadata_for_opaque_reference_slot(exam_directory):
     from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
 
-    benchmark = Path(__file__).resolve().parents[3] / "gongtu-agent"
-    if not (benchmark / "data/eval/final_exam/tasks.json").is_file():
-        pytest.skip("Read-only gongtu-agent benchmark unavailable")
+    benchmark = Path(__file__).resolve().parents[2]
+    if exam_directory:
+        benchmark = benchmark / "data/eval/final_exam"
     candidate = SolveCandidate(text_answers={"平面CBA为______面": ["水平面"]})
     result = SolveResult(status="solved", route="descriptive_geometry", candidates=[candidate])
     score = evaluate_benchmark_results(benchmark, {"q01": (result, None)})

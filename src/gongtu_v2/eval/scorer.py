@@ -116,10 +116,19 @@ def local_file(path: Path) -> Path:
     return path
 
 
+def validate_output_location(root: Path, output: Path, *, label: str = "Evaluation") -> None:
+    """Check resolved paths before writing files to a benchmark output location."""
+    repo_root = Path(__file__).resolve().parents[3]
+    in_local_outputs = (root == repo_root and (root / "pyproject.toml").is_file()
+                        and output.is_relative_to(root / "outputs"))
+    protected = any(output.is_relative_to((root / path).resolve()) for path in ("data", "app/grading"))
+    if protected or (output.is_relative_to(root) and not in_local_outputs):
+        raise ValueError(f"{label} output must be outside the benchmark root")
+
+
 def output_directory(root: Path, out_dir) -> Path:
     output = Path(out_dir).resolve()
-    if output.is_relative_to(root):
-        raise ValueError("Evaluation output must be outside the benchmark root")
+    validate_output_location(root.resolve(), output)
     for filename in ("eval_report.json", "summary.html"):
         local_file(output / filename)
     return output

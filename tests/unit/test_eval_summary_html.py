@@ -1,12 +1,62 @@
 import base64
 import json
 import re
+import shutil
+from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
 import pytest
 
+from gongtu_v2.eval.scorer import dataset_kind, output_directory, score_final_exam_offline
 from gongtu_v2.eval.summary_html import build_eval_summary_html
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def local_output():
+    output = ROOT / "outputs" / f"test-final-exam-{uuid4().hex}"
+    output.mkdir(parents=True)
+    try:
+        yield output
+    finally:
+        shutil.rmtree(output)
+
+
+def test_final_exam_scoring_writes_local_outputs(monkeypatch, local_output):
+    monkeypatch.chdir(ROOT)
+    assert dataset_kind(Path(".")) == "final_exam"
+    report = score_final_exam_offline(".", local_output.relative_to(ROOT), task_ids=["q01"])
+    assert report["grading_available"]
+    assert report["scored_47"]["required_subtasks"] == 47
+    assert json.loads((local_output / "eval_report.json").read_text(encoding="utf-8"))["total"] == 1
+    assert (local_output / "summary.html").is_file()
+
+
+def test_legacy_eval_and_summary_write_local_outputs(local_output):
+    from gongtu_v2.orchestrator import run_benchmark_eval
+
+    _write_json(local_output / "q01/solution.json", {"status": "no_solution", "route": "unsupported"})
+    report = run_benchmark_eval(ROOT, local_output, task_ids=["q01"], score_only=True)
+    assert report["task_statuses"]["q01"]["status"] == "no_solution"
+    assert (build_eval_summary_html(local_output, ROOT)).is_file()
+
+
+@pytest.mark.parametrize("relative", [".", "run", "data/run", "app/grading/run"])
+def test_local_benchmark_rejects_output_outside_outputs(relative):
+    with pytest.raises(ValueError, match="Evaluation output must be outside the benchmark root"):
+        output_directory(ROOT, ROOT / relative)
+
+
+@pytest.mark.parametrize("relative", ["run", "outputs/run"])
+def test_external_benchmark_rejects_output_inside_its_root(tmp_path, relative):
+    benchmark = tmp_path / "benchmark"
+    _write_json(benchmark / "data/eval/final_exam/tasks.json", [])
+    with pytest.raises(ValueError, match="Evaluation output must be outside the benchmark root"):
+        output_directory(benchmark, benchmark / relative)
 
 
 def _write_json(path, value):

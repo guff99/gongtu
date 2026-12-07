@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from gongtu_v2.cli import DEFAULT_EXCLUDED_BENCHMARK_TASKS
+from gongtu_v2.eval.scorer import validate_output_location
 from gongtu_v2.orchestrator import _EXAM_ROUTES
 
 
@@ -270,8 +271,7 @@ def build_eval_summary_html(
     """Write the report and return its path. All drawing images are embedded."""
     evaluation, root = Path(eval_dir).resolve(), Path(benchmark_root).resolve()
     target = Path(out_path) if out_path is not None else Path(eval_dir) / "summary.html"
-    if target.resolve().is_relative_to(root):
-        raise ValueError("Summary output must be outside the benchmark root")
+    validate_output_location(root, target.resolve(), label="Summary")
     report = _optional_json(evaluation / "eval_report.json")
     grader = _grader_items(report)
     runs = report.get("task_statuses") or {}
