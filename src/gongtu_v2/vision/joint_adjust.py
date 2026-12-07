@@ -49,6 +49,7 @@ def _options(anchor, graph, fallback, *, image_shape, gate, expand_nearby=False)
             id=anchor.id, label=anchor.label, view=anchor.view, raw_px=pixel,
             snapped_px=candidate.point, snap_delta_px=delta, status="snapped",
             feature_kind=candidate.kind, fitted_radius_px=candidate.radius,
+            fitted_axes_px=candidate.axes,
             object_id=anchor.object_id, hidden_bracket=anchor.hidden_bracket,
         )
         return snapped, candidate, cost + (delta / max(24., 2. * gate)) ** 2
@@ -71,7 +72,7 @@ def _options(anchor, graph, fallback, *, image_shape, gate, expand_nearby=False)
     if isolated and (hit is None or hit.status == "unconfirmed" or hit.snap_delta_px > max_drift):
         hit = SnappedAnchor(id=anchor.id, label=anchor.label, view=anchor.view, raw_px=anchor.approx_px,
                             snapped_px=anchor.approx_px, snap_delta_px=0., status="snapped",
-                            feature_kind=anchor.kind, object_id=anchor.object_id, hidden_bracket=anchor.hidden_bracket)
+                            feature_kind="approx_fallback", object_id=anchor.object_id, hidden_bracket=anchor.hidden_bracket)
     if hit and hit.status == "snapped" and all(dist(hit.snapped_px, a.snapped_px) > 2 for a, _, _ in choices):
         choices.append((hit, None, 1.5))
     if anchor.approx_px is not None and (expand_nearby or all_outliers):
@@ -113,12 +114,12 @@ def _axis_observations(anchors, miter, top_offset, depth_offset):
     """Return pixel variables as common, consistently oriented X / depth / height coordinates."""
     components = defaultdict(lambda: defaultdict(list))
     slope = miter.slope if miter else 1.
-    top_y = miter.y_ox / slope if miter else depth_offset or 0.
+    top_y = miter.y_ox if miter else depth_offset or 0.
     left_x = miter.x_oz if miter else 0.
     mappings = {
-        "front": ((0, 0, 1., 0.), (2, 1, 1., 0.)),
-        "top": ((0, 0, 1., top_offset), (1, 1, 1./slope, top_y)),
-        "left": ((1, 0, 1., left_x), (2, 1, 1., 0.)),
+        "front": ((0, 0, slope, 0.), (2, 1, 1., 0.)),
+        "top": ((0, 0, slope, top_offset * slope), (1, 1, 1., top_y)),
+        "left": ((1, 0, slope, left_x * slope), (2, 1, 1., 0.)),
     }
     for index, anchor in enumerate(anchors):
         if anchor.status != "snapped":
@@ -303,6 +304,8 @@ def _adjust(options, graph, miter, top_x_offset_px, topology_edges, collinear_tr
     components = _axis_observations(snapped, miter, offset, depth_gauge)
     priors.extend({"type": "coplanar", "labels": labels} for labels in coplanar)
     _, rows, warnings = _prior_constraints(components, priors, prior_gate, fit_planes=True)
+    warnings.extend(f"approx_fallback_used: {anchor.id}" for anchor in snapped
+                    if anchor.feature_kind == "approx_fallback")
     if rows and depth_gauge is not None:
         indices = defaultdict(dict)
         for index, anchor in enumerate(snapped):

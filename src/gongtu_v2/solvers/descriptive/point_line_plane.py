@@ -16,6 +16,22 @@ from .planar_geometry import plane_intersection, coplanar_completion
 METHODS = ("comprehensive", "change_of_planes")
 
 
+def _equal_lines_candidate(a, b, c, d, intersection, payload):
+    found = candidate({"A": a, "B": b, "C": c, "D": d, "I": intersection}, [("A", "B"), ("C", "D")])
+    observed = payload.get("observed_cd_views")
+    if observed is None:
+        fully_observed = "observed_points" in payload
+        observed = {
+            "C": ("front", "top") if fully_observed or "c_y" in payload else ("front",),
+            "D": ("front", "top") if fully_observed or "d_z" in payload else ("top",),
+        }
+    for view, projection in found["projections"].items():
+        roles = {"A": "given", "B": "given", "I": "construction"}
+        roles.update({label: "given" if view in observed.get(label, ()) else "answer" for label in ("C", "D")})
+        projection["point_roles"] = roles
+    return found
+
+
 def equal_length_intersecting_lines(payload):
     """Complete a horizontal AB and side-parallel CD.
 
@@ -66,7 +82,7 @@ def equal_length_intersecting_lines(payload):
         hit=intersect_lines(a,b,c,d)
         if hit is None or not -EPS<=hit[2]<=1+EPS:
             continue
-        candidates.append(candidate({"A":a,"B":b,"C":c,"D":d,"I":hit[0]},[("A","B"),("C","D")]))
+        candidates.append(_equal_lines_candidate(a, b, c, d, hit[0], payload))
     if not candidates and "d_z" in payload and "c_y" not in payload:
         return _fit_partial_equal_lines(payload, a, b, intersection, length)
     status="solved" if len(candidates)==1 else "ambiguous" if candidates else "no_solution"
@@ -107,9 +123,8 @@ def _fit_partial_equal_lines(payload, a, b, intersection, length):
                         best = residual, c, d
             if best is not None and best[0] <= tolerance:
                 residual, c, d = best
-                return result("solved", candidates=[candidate(
-                    {"A": a, "B": b, "C": c, "D": d, "I": intersection}, [("A", "B"), ("C", "D")],
-                )], steps=[{"action": "fit_observed_profile_heights_to_equal_length_and_incidence"}],
+                return result("solved", candidates=[_equal_lines_candidate(a, b, c, d, intersection, payload)],
+                    steps=[{"action": "fit_observed_profile_heights_to_equal_length_and_incidence"}],
                     traces=[{"kind": "line", "points": [c.tolist(), d.tolist()]}],
                     validation={"height_adjustment": float(residual), "observation_tolerance": tolerance,
                                 "AB_length": length})
@@ -222,7 +237,7 @@ def _calibrated_equal_lines(payload):
     if hit is None:
         return result("invalid_input",reason="calibrated observations remain inconsistent")
     length=float(np.linalg.norm(b-a))
-    return result("solved",candidates=[candidate({"A":a,"B":b,"C":c,"D":d,"I":hit[0]},[("A","B"),("C","D")])],
+    return result("solved",candidates=[_equal_lines_candidate(a, b, c, d, hit[0], payload)],
                   steps=[{"id":"calibrate","action":"fit_shared_axis_scale_from_problem_intersection_and_equal_length",
                           "raw_points":{k:v.tolist() for k,v in raw.items()},"x_scale":scale,"C_y_adjustment":float(c[1]-raw['C'][1])},
                          {"id":"true_length","action":"transfer_equal_true_lengths_to_side_plane","length":length},

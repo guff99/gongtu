@@ -85,11 +85,31 @@ RouteDecision JSON schema:
     return system, user
 
 
+def build_descriptive_prompt_sections(
+    decision: RouteDecision, layout: ProblemViewLayout,
+) -> tuple[str, str, str]:
+    """Share the system introduction, anchor instructions and user context."""
+    intro = f"""Extract observations for a deterministic descriptive-geometry solver.
+{_JSON_ONLY}"""
+    anchors = """anchors is an array. Each item has id (unique), label (printed point/feature name), view
+(front/top/left), approx_px ([x, y] in original image pixels, origin at top left), kind
+(vertex, endpoint, intersection, isolated_point, axis_point, or circle_center), object_id
+(name of the owning object or null), hidden_bracket (true for a bracketed hidden label like
+(b)), and radius_hint_px (positive estimate for a circular feature, or null). Preserve consistent
+object identities across views and retain named vertices, cone apex/base and relevant generators.
+Convert crop-relative positions to full image pixels. Omit points you cannot locate."""
+    user = (
+        f"Route decision and subtasks:\n{decision.model_dump_json()}\n"
+        f"View layout in original pixels:\n{_layout_context(layout)}"
+    )
+    return intro, anchors, user
+
+
 def build_descriptive_anchor_prompts(
     decision: RouteDecision, layout: ProblemViewLayout,
 ) -> tuple[str, str]:
-    system = f"""Extract observations for a deterministic descriptive-geometry solver.
-{_JSON_ONLY}
+    intro, anchors, user = build_descriptive_prompt_sections(decision, layout)
+    system = f"""{intro}
 
 Required keys: operation_family, operation, anchors, constraints.
 For point_line_plane, choose operation from these six kernel names:
@@ -99,23 +119,14 @@ Use operation_family polyhedron_projection for named polyhedron projections or c
 and cone_surface_projection for named points/polylines on a cone. For these families describe
 the specific requested operation in operation.
 
-anchors is an array. Each item has id (unique), label (printed point/feature name), view
-(front/top/left), approx_px ([x, y] in original image pixels, origin at top left), kind
-(vertex, endpoint, intersection, isolated_point, axis_point, or circle_center), object_id
-(name of the owning object or null), hidden_bracket (true for a bracketed hidden label like
-(b)), and radius_hint_px (positive estimate for a circular feature, or null). Preserve consistent
-object identities across views and retain named vertices, cone apex/base and relevant generators.
-Convert crop-relative positions to full image pixels. Omit points you cannot locate.
+{anchors}
 
 constraints is an array of objects with kind, object_ids, description, value, and unit.
 Record explicit incidence, parallelism, perpendicularity, equality, visibility, construction
 methods, or dimensions from the question. For 15mm use value 15 and unit "mm". Use null
 when no value or unit is stated. Preserve requested trace and method information. Report only
 observed geometry and explicit constraints. Do not infer physical scale from DPI."""
-    return system, (
-        f"Route decision and subtasks:\n{decision.model_dump_json()}\n"
-        f"View layout in original pixels:\n{_layout_context(layout)}"
-    )
+    return system, user
 
 
 def build_descriptive_som_prompt(manifest: dict[str, dict[str, list[float]]]) -> str:

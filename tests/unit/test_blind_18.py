@@ -35,6 +35,7 @@ def reference_result(task_id):
     candidate = SolveCandidate(
         projections=truth["projections"], render_frames=truth["render_frames"],
         text_answers=truth.get("text_blanks", {}),
+        metrics={"physical_scale_verified": True} if truth.get("scale_bar") else {},
     )
     return task, truth, SolveResult(status="solved", route=truth["route"], candidates=[candidate])
 

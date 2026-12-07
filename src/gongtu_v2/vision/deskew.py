@@ -10,7 +10,7 @@ from PIL import Image
 
 from gongtu_v2.contracts import RenderFrame
 
-from .view_regions import _ink_mask, _working_size, components
+from .view_regions import _working_size
 
 Affine = tuple[float, float, float, float, float, float]
 _IDENTITY: Affine = (1., 0., 0., 0., 1., 0.)
@@ -32,21 +32,24 @@ def estimate_angle(gray: np.ndarray) -> float:
     height, width = gray.shape
     rw, rh = _working_size(width, height)
     probe = gray if (rw, rh) == (width, height) else cv2.resize(gray, (rw, rh), interpolation=cv2.INTER_AREA)
-    mask = _ink_mask(probe)
-    _, text = components(mask, min(rw, rh), filter_text=True)
-    for x, y, right, bottom in text:
-        mask[y:bottom, x:right] = 0
-    lines = cv2.createLineSegmentDetector().detect(255 - mask)[0]
+    # Grayscale preserves the continuous edges of faint strokes that can
+    # fragment during thresholding, before segment length can filter text.
+    lines = cv2.createLineSegmentDetector().detect(probe)[0]
     if lines is None:
         return 0.
     delta = np.diff(lines.reshape(-1, 2, 2).astype(float), axis=1)[:, 0]
     delta *= (width / rw, height / rh)
     angles = (np.degrees(np.arctan2(delta[:, 1], delta[:, 0])) + 45) % 90 - 45
     weights = np.linalg.norm(delta, axis=1)
-    eligible = weights >= .25 * min(height, width)
-    # A wider diagnostic band makes excessive skew observable even when there
-    # are no long strokes within the correction band.
-    eligible &= np.abs(angles) <= 15
+    span = min(height, width)
+    long = weights >= .14 * span
+    absolute_angles = np.abs(angles)
+    eligible = long & (absolute_angles <= 6)
+    # Wider-angle strokes are useful for diagnostics when axis support is weak.
+    if weights[eligible].sum() < .4 * span:
+        diagnostic = long & (absolute_angles > 6) & (absolute_angles <= 15)
+        if np.any(diagnostic):
+            eligible = diagnostic
     if not np.any(eligible):
         return 0.
     angles, weights = angles[eligible], weights[eligible]

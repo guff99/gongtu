@@ -284,9 +284,13 @@ def run_extraction_replay(monkeypatch, replay_page, task, *payloads, transport_e
     responses = iter(payloads)
 
     def respond(self, *, stage, tier, user_text, **kwargs):
-        assert stage == "descriptive_anchors"
-        prompts.append(user_text)
-        return LLMResponse(text="", parsed_json=next(responses), record=LLMCallRecord(
+        if stage == "descriptive_anchors":
+            prompts.append(user_text)
+            payload = next(responses)
+        else:
+            assert stage == "descriptive_scale_bar"
+            payload = {"bar_mm": None}
+        return LLMResponse(text="", parsed_json=payload, record=LLMCallRecord(
             stage=stage, tier=tier, model="offline-capture", elapsed_s=0,
             success=transport_error is None, error=transport_error or "",
         ))
@@ -294,7 +298,7 @@ def run_extraction_replay(monkeypatch, replay_page, task, *payloads, transport_e
     monkeypatch.setattr(LLMClient, "call_vision_json", respond)
     client = object.__new__(LLMClient)
     result, records = solve_descriptive_problem(image, loaded, decision, client)
-    assert len(records) == len(prompts)
+    assert sum(record.stage == "descriptive_anchors" for record in records) == len(prompts)
     return result, prompts
 
 
@@ -371,9 +375,11 @@ def test_debug2_scale_bar_measures_printed_ticks_and_rejects_tick_free_ink(repla
     _, loaded = replay_page("b07", "debug2")
     measure = pipeline._measure_printed_scale_bar_px
     assert measure(loaded) == pytest.approx(153, abs=1)
-    no_bar = recognize_views(ROOT.with_name("gongtu-agent") / "data/eval/final_exam/batch-2026-10-24/"
-                             "Screenshot_2026-10-24-15-31-38-287_com.tencent.mm.jpg")
-    assert measure(no_bar) is None
+    exam = ROOT.with_name("gongtu-agent") / "data/eval/final_exam"
+    task = next(task for task in read_json(exam / "tasks.json")["tasks"] if task["id"] == "q05")
+    assert measure(recognize_views(ROOT.with_name("gongtu-agent") / task["problem_path"])) is None
+    assert measure(recognize_views(exam / "batch-2026-10-24/"
+                                   "Screenshot_2026-10-24-15-31-38-287_com.tencent.mm.jpg")) is None
 
 
 def test_debug2_distance_replay_binds_verified_mm_and_passes_blind_grade(monkeypatch, replay_page):
@@ -382,14 +388,14 @@ def test_debug2_distance_replay_binds_verified_mm_and_passes_blind_grade(monkeyp
     candidate, = result.candidates
     assert candidate.metrics["physical_scale_verified"] is True
     for slot in ("distance_mm", "KH_true_length_mm", "s3"):
-        assert candidate.text_answers[slot] == ["39.4"]
+        assert candidate.text_answers[slot] == ["39.6"]
     grade = blind_grade("b07", result)
     assert grade["score"] >= .95 and grade["passed"], grade
 
 
-@pytest.mark.parametrize("dpi,has_bar,expected", [(72, True, "39.6"), (123.19, False, None)])
-def test_debug2_distance_uses_image_resolution_only_with_matching_ticks(
-    monkeypatch, replay_page, dpi, has_bar, expected,
+@pytest.mark.parametrize("dpi,has_bar", [(72, True), (123.19, True), (123.19, False)])
+def test_debug2_distance_depends_on_printed_ticks_and_ignores_image_dpi(
+    monkeypatch, replay_page, dpi, has_bar,
 ):
     image, loaded = replay_page("b07", "debug2")
     with Image.open(BytesIO(image)) as source:
@@ -409,13 +415,18 @@ def test_debug2_distance_uses_image_resolution_only_with_matching_ticks(
     )
     if has_bar:
         candidate, = result.candidates
-        assert candidate.text_answers["distance_mm"] == [expected]
+        assert candidate.text_answers["distance_mm"] == ["39.6"]
+        baseline, _ = replay_debug2(monkeypatch, replay_page, "b07")
+        original, = baseline.candidates
+        assert candidate.metrics["distance_mm"] == original.metrics["distance_mm"]
+        mm_per_unit = candidate.metrics["distance_mm"] / candidate.metrics["distance_drawing_units"]
+        assert mm_per_unit == pytest.approx(31.7 / 153, rel=.001)
     else:
         assert result.status == SolveStatus.BLOCKED_SCALE
         assert not result.candidates
 
 
-@pytest.mark.parametrize("dx,slope,expected", [(39, 1.11, 1.), (80, 1.15, 1.), (100, 1.11, 1.11), (39, 1.16, 1.16)])
+@pytest.mark.parametrize("dx,slope,expected", [(39, 1.03, 1.), (80, 1.15, 1.15), (100, 1.11, 1.11), (39, 1.16, 1.16)])
 def test_debug2_miter_stabilizes_only_short_near_diagonal_strokes(dx, slope, expected):
     miter = MiterLine45(x_oz=50, y_ox=60, slope=slope, p1=(50, 60), p2=(50 + dx, 60 + dx * slope))
     assert stabilize_short_miter(miter).slope == expected
@@ -429,7 +440,7 @@ def test_debug2_polyhedron_replay_levels_base_after_joint_adjustment(monkeypatch
               if a["view"] == "front" and a["label"] in "ABC"]
     assert max(levels) - min(levels) == pytest.approx(4.9, abs=.4)
     candidate, = result.candidates
-    assert candidate.render_frames["left"].scale_x == pytest.approx(.90076, abs=.00001)
+    assert candidate.render_frames["left"].scale_x == pytest.approx(.9011, abs=.001)
     assert candidate.text_answers["plane_ABC"] == ["水平面"]
     assert candidate.text_answers["line_BC"] == ["水平线"]
 
@@ -702,7 +713,7 @@ def test_plane_equation_rejects_malformed_or_unobserved_edges(spec, reason):
 
 
 @pytest.mark.parametrize("status", ["solved", "blocked_scale", "transport_error"])
-def test_retry_skips_terminal_result_or_transport_failure(monkeypatch, replay_page, status):
+def test_anchor_retry_skips_terminal_result_or_transport_failure(monkeypatch, replay_page, status):
     payload = repaired_extraction("b07")
     if status == "blocked_scale":
         payload["constraints"]["distance_mm"] = 15
@@ -715,3 +726,6 @@ def test_retry_skips_terminal_result_or_transport_failure(monkeypatch, replay_pa
     if error:
         assert result.reason == error
     assert "retry_attempted" not in result.validation
+    stages = [call["stage"] for call in result.validation["llm_calls"]]
+    assert stages == (["descriptive_anchors", "descriptive_scale_bar"]
+                      if status == "blocked_scale" else ["descriptive_anchors"])

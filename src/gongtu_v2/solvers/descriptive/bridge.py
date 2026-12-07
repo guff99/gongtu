@@ -402,7 +402,11 @@ def solve_descriptive(
         for view in ("front", "top"):
             if view in frames:
                 frame = frames[view]
-                frames[view] = frame.model_copy(update={"scale_x": frame.scale_x / scale})
+                update = {"scale_x": frame.scale_x / scale}
+                if frame.matrix is not None:
+                    a, b, c, d, e, f = frame.matrix
+                    update["matrix"] = (a / scale, b, c, d / scale, e, f)
+                frames[view] = frame.model_copy(update=update)
     plans = ()
     if provenance is not None and operation in METHOD_OPERATIONS:
         plans = plan_construction(operation, data, outcome, _legacy_render_frames(frames), provenance)

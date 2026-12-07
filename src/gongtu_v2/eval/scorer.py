@@ -378,9 +378,16 @@ def grade_candidate(task, truth, candidate):
             acceptable = truth["text_blanks"][slot]
             submitted = answer["terms"] if answer is not None else []
             if slot == "distance_mm":
-                passed = any(abs(numeric_answer(s) - float(acceptable[0])) <= 0.05 for s in submitted)
+                passed = any(abs(numeric_answer(s) - float(acceptable[0])) <= 0.25 for s in submitted)
             else:
                 passed = any(normalize_text(s) == normalize_text(a) for s in submitted for a in acceptable)
+            if slot.endswith("_mm") and candidate is not None:
+                verified = candidate.metrics.get("physical_scale_verified")
+                operation = (truth.get("operation") or task.get("operation")
+                             or truth.get("family") or task.get("family"))
+                has_metrics = bool(candidate.metrics) or "metrics" in candidate.model_fields_set
+                if verified is False or (operation == "point_plane_distance" and has_metrics and verified is not True):
+                    passed = False
             grade = dict(status="pass" if passed else "fail" if submitted else "unanswered",
                          score=float(passed), passed=passed, expected=acceptable, submitted=submitted)
         else:

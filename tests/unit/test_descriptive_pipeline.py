@@ -18,7 +18,7 @@ from gongtu_v2.vision.view_regions import LoadedViewLayout
 
 class Drawing:
     def __init__(self):
-        miter = MiterLine45(x_oz=210, y_ox=180, slope=1.25, p1=(210, 180), p2=(250, 230))
+        miter = MiterLine45(x_oz=210, y_ox=180, slope=1, p1=(210, 180), p2=(250, 220))
         layout = ProblemViewLayout(image="synthetic.png", width=420, height=390,
                                    layout_evidence=LayoutEvidence(miter_lines_45=[miter]))
         self.mask = np.zeros((layout.height, layout.width), dtype=np.uint8)
@@ -28,7 +28,7 @@ class Drawing:
     def point(self, label, xyz, *, views=("front", "top"), object_id=None, hidden=False, x_offsets=None):
         for view in views:
             u, v = project_world_point(xyz, view)
-            x = 210 + (u / 1.25 if view == "left" else u)
+            x = 210 + u
             y = 180 - v
             x += (x_offsets or {}).get(view, 0)
             assert (2 * x).is_integer() and y.is_integer()
@@ -134,7 +134,7 @@ def test_tetrahedron_projects_missing_left_view_and_answers_five_blanks():
     assert any(entity["label"] == "宽相等" for entity in traces)
     assert uv(candidate, "left", "S") == (60, 95)
     assert uv(candidate, "left", "K") == (52, 35)
-    assert candidate.render_frames["left"].apply(*uv(candidate, "left", "S")) == (258, 85)
+    assert candidate.render_frames["left"].apply(*uv(candidate, "left", "S")) == (270, 85)
     assert {line.kind for line in candidate.projections["left"].lines} == {"solid", "dashed"}
     assert candidate.text_answers == {
         "base": ["水平面"], "slant": ["一般位置平面"], "base_edge": ["水平线"],
@@ -298,9 +298,12 @@ def test_invalid_or_missing_vlm_output(extracted, success, missing_response, exp
 
 def test_frames_keep_first_angle_depth_with_miter_and_box_fallback():
     layout = Drawing().layout
+    layout.layout_evidence.miter_lines_45 = [
+        MiterLine45(x_oz=210, y_ox=180, slope=1.25, p1=(210, 180), p2=(250, 230)),
+    ]
     frames = build_descriptive_frames(layout)
-    assert frames["left"].scale_x == 0.8
-    assert pixel_to_view((90, 230), frames["top"]) == (-120, -50)
+    assert all(frame.scale_x == 0.8 for frame in frames.values())
+    assert pixel_to_view((90, 230), frames["top"]) == (-150, -50)
     assert pixel_to_view((250, 100), frames["left"]) == (50, 80)
 
     layout.layout_evidence = LayoutEvidence()

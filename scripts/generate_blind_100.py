@@ -14,7 +14,7 @@ from PIL import Image
 
 from gongtu_v2.adapters.grading_adapter import transform_projection_to_problem_px
 from gongtu_v2.contracts import RenderFrame, ViewProjection2D
-from gongtu_v2.utils.coords import project_world_point
+from gongtu_v2.utils.coords import project_world_point, view_depth
 
 if __package__:
     from . import generate_blind_18 as drawing
@@ -144,7 +144,8 @@ def _equilateral(index, q, difficulty):
     b = _point(69 + 5*q, -57 - 5*q, 51 + 2*difficulty)
     delta = b - a
     normal = np.cross(delta, [0, 0, 1])
-    up = np.cross(delta, normal)
+    up = np.cross(normal, delta)
+    assert up[2] > 0
     c = (a + b) / 2 + math.sqrt(3) / 2 * np.linalg.norm(delta) * up / np.linalg.norm(up)
     _points(item, dict(A=a, B=b, C=c), "C")
     _edges(item, ["AB"], _GIVEN)
@@ -177,6 +178,20 @@ def _plane_distance(index, q, difficulty):
     return item
 
 
+def _vertex_occluded(point, face, view):
+    """Compare the vertex with the opposite face along its projection ray."""
+    projected = np.array([[*project_world_point(vertex, view), 1.] for vertex in face]).T
+    try:
+        weights = np.linalg.solve(projected, [*project_world_point(point, view), 1.])
+    except np.linalg.LinAlgError:
+        # An edge-on face has no projected interior to hide the vertex.
+        return False
+    if min(weights) < -drawing.EPS:
+        return False
+    surface_depth = weights @ [view_depth(vertex, view) for vertex in face]
+    return surface_depth - view_depth(point, view) > drawing.EPS
+
+
 def _polyhedron(index, q, difficulty):
     item = drawing.descriptive(index, _ROUTE_1[6], "四面体第三视图",
                               "已知四面体 ABCD 的主视图和俯视图。\n"
@@ -185,10 +200,12 @@ def _polyhedron(index, q, difficulty):
                   B=_point(92 - 7*q, -29 + 5*q, 21 + 2*difficulty),
                   C=_point(59 + 6*q, -80 + 3*q, 30 - 5*q),
                   D=_point(47 - 7*q, -49 - 6*q, 78 - 4*difficulty))
+    roles = {**_GIVEN, "left": "answer"}
     for name, point in points.items():
-        drawing.mark(item, name, point, {**_GIVEN, "left": "answer"})
+        face = [vertex for label, vertex in points.items() if label != name]
+        hidden_views = [view for view in roles if _vertex_occluded(point, face, view)]
+        drawing.mark(item, name, point, roles, visibility=hidden_views)
     for pair in combinations(points, 2):
-        roles = {**_GIVEN, "left": "answer"}
         drawing.edge(item, *pair, roles, {view: drawing.observer_visibility(points, pair, view) for view in roles})
     return item
 

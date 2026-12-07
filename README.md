@@ -25,3 +25,10 @@ the corresponding `.env` entries. The environment check runs without credentials
 The world axes are +X right, +Y back, and +Z up. Engineering view coordinates
 increase to the right and up. See [coords.py](src/gongtu_v2/utils/coords.py)
 for the projection, depth, and pixel transforms.
+
+## Blind-100
+
+Regenerate the local benchmark with `uv run python scripts/generate_blind_100.py`.
+Route 1 uses the printed scale bar for physical distances. A scale label in
+text or structured extraction needs a bar with two measurable ticks on the
+page. Inverse distance problems without that evidence return `blocked_scale`.

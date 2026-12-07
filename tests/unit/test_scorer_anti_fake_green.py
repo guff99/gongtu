@@ -266,8 +266,11 @@ def test_blind100_is_stratified_and_scores_all_ground_truth(tmp_path, count, rou
         for frame in truth["render_frames"].values():
             scales = [abs(frame["scale_x"]), abs(frame["scale_y"])]
             assert frame["anisotropic_scan_ratio"] == pytest.approx(max(scales) / min(scales))
-        candidate = SolveCandidate(projections=truth["projections"], render_frames=truth["render_frames"],
-                                   text_answers=truth.get("text_blanks", {}))
+        candidate = SolveCandidate(
+            projections=truth["projections"], render_frames=truth["render_frames"],
+            text_answers=truth.get("text_blanks", {}),
+            metrics={"physical_scale_verified": True} if truth.get("scale_bar") else {},
+        )
         saved = output / task["id"]
         saved.mkdir(parents=True)
         write_json(saved / "solution.json", SolveResult(

@@ -42,6 +42,7 @@ DEFAULT_ARC_PARAMS: dict = {
     "min_sagitta_px": 6.0,
     "ellipse_aspect_threshold": 0.92,
     "ellipse_min_aspect": 0.22,
+    "ellipse_promotion_residual_px": 1.4,
     "corner_angle_deg": 35.0,
     "straight_tol_px": 2.5,
     "suppress_text": True,
@@ -687,7 +688,8 @@ def detect_arcs(
     # 4. Refine and validate circle / arc candidates against full-resolution ink.
     accepted_raw: list[dict] = []
 
-    def _eval_circle_candidate(cx: float, cy: float, r: float, orig_pts: np.ndarray) -> dict | None:
+    def _eval_circle_candidate(cx: float, cy: float, r: float, orig_pts: np.ndarray, *,
+                               allow_ellipse=True) -> dict | None:
         px = cx + r * _COS_A
         py = cy + r * _SIN_A
         ix = np.rint(px).astype(int)
@@ -723,7 +725,7 @@ def detect_arcs(
             return None
 
         # Promote to ellipse if circle residual is elevated and an ellipse fits far better.
-        if rms > 1.4 and span_deg >= 85.0 and rpts is not None:
+        if allow_ellipse and rms > p["ellipse_promotion_residual_px"] and span_deg >= 85.0 and rpts is not None:
             efit = _fit_ellipse(rpts, min_aspect=ell_min_aspect)
             if efit is not None:
                 ecx, ecy, ea, eb, eang, erms, ep90 = efit
@@ -788,7 +790,7 @@ def detect_arcs(
             c_pts = rpts if rpts is not None else orig_pts
             cfit = _fit_circle(c_pts)
             if cfit is not None:
-                return _eval_circle_candidate(cfit[0], cfit[1], cfit[2], c_pts)
+                return _eval_circle_candidate(cfit[0], cfit[1], cfit[2], c_pts, allow_ellipse=False)
         return {
             "kind": "ellipse",
             "center": [round(ecx, 2), round(ecy, 2)],
@@ -906,3 +908,27 @@ def detect_arcs(
         row["view_id"] = view_id
         output.append(row)
     return output
+
+
+def detect_circle_center_curves(binary: np.ndarray, **params):
+    """Yield circle-center evidence and ordered pixel semi-axes for stretched rings."""
+    options = {"suppress_text": False, "min_radius_px": 4., "min_sagitta_px": 2.,
+               "ellipse_aspect_threshold": .99, "ellipse_min_aspect": .82,
+               "ellipse_promotion_residual_px": .5}
+    for curve in detect_arcs(binary, params={**options, **params}):
+        if curve["kind"] != "ellipse":
+            yield curve, None
+            continue
+        a, b = curve["axes"]
+        span = curve["end_angle_deg"] - curve["start_angle_deg"]
+        if span >= 359 and curve["coverage"] >= .85:
+            angle = curve["angle_deg"] % 180
+            if abs(angle - 90) <= 5:
+                yield curve, (b, a)
+                continue
+            if min(angle, 180 - angle) <= 5:
+                yield curve, (a, b)
+                continue
+        # Preserve the center of near-circular ink even without scan aspect evidence.
+        if min(a, b) / max(a, b) >= .82:
+            yield {**curve, "radius": (a + b) / 2}, None

@@ -371,8 +371,10 @@ def profile_intersection(mesh, polygon):
 
 def stabilize_short_miter(miter):
     """Use exact 45-degree transfer when a short stroke is within raster error."""
+    if miter.slope <= 0:
+        raise ValueError("Miter slope must be positive")
     dx = abs(miter.p2[0] - miter.p1[0])
-    if 0 < dx <= 80 and 0.85 <= miter.slope <= 1.15:
+    if abs(1. / miter.slope - 1.) <= .01 or (0 < dx <= 80 and dx * abs(miter.slope - 1.) <= 2.):
         return miter.model_copy(update={"slope": 1.})
     return miter
 

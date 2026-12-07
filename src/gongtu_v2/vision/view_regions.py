@@ -3,6 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+from math import isfinite
 from pathlib import Path
 
 import cv2
@@ -59,39 +60,91 @@ def crosses(a, b, axes, axis):
     return False
 
 
-def separations(mask, axis, minimum):
-    working = mask if axis == 0 else mask.T.copy()
+def _separation_bands(working, minimum, *, repair, allow_single_corner=False):
     length = working.shape[1]
     extent = max(3, round(length * minimum))
     if extent % 2 == 0:
         extent += 1
-    lines = cv2.morphologyEx(working, cv2.MORPH_OPEN, np.ones((1, extent), np.uint8),
+    discovery = working
+    if repair:
+        # Join one-pixel steps across scan rows and gaps of up to four pixels
+        # along the stroke. Use this ink only to discover a supported band.
+        discovery = cv2.dilate(working, np.ones((3, 1), np.uint8))
+        discovery = cv2.morphologyEx(discovery, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))
+    lines = cv2.morphologyEx(discovery, cv2.MORPH_OPEN, np.ones((1, extent), np.uint8),
                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
     projection = np.flatnonzero(np.count_nonzero(lines, axis=1) >= extent)
     groups = np.split(projection, np.flatnonzero(np.diff(projection) > 2) + 1)
-    positions = []
+    bands = []
     for group in groups:
         if not group.size:
             continue
         start, stop = int(group[0]), int(group[-1]) + 1
         columns = np.flatnonzero(np.any(lines[start:stop], axis=0))
-        # Two continuing corners on the same side support a physical edge
-        # (for example, a long top or bottom edge of a rectangular view).
+        # One continuing corner can identify object ink joined by scan repair.
+        # Short fold candidates can retain one corner for miter verification.
         neighborhoods = (working[max(0, start - 9):start], working[stop:stop + 9])
-        corners = [max(0, int(columns[0])), int(columns[-1])]
-        attached = any(all(np.count_nonzero(np.any(patch[:, max(0, x - 3):x + 4], axis=1)) >= 6
-                           for x in corners) for patch in neighborhoods)
-        if attached:
+        corners = [int(columns[0]), int(columns[-1])]
+        required_corners = 1 if repair and not allow_single_corner else 2
+        if any(sum(np.count_nonzero(patch[:, max(0, x - 3):x + 4].any(axis=1)) >= 6
+                   for x in corners) >= required_corners for patch in neighborhoods):
             lines[start:stop] = 0
-        else:
-            positions.append(int(np.median(group)))
-    return (lines if axis == 0 else lines.T.copy()), positions
+            continue
 
+        position = int(np.median(group))
+        if repair:
+            original = cv2.bitwise_and(lines[start:stop], working[start:stop])
+            if np.count_nonzero(original.any(axis=0)) < .88 * len(columns):
+                lines[start:stop] = 0
+                continue
+            ink_rows, _ = np.nonzero(original)
+            position = start + int(np.median(ink_rows))
+            lines[start:stop] = original
+        bands.append((position, slice(start, stop)))
+    return lines, bands
+
+
+def separations(mask, axis, minimum):
+    working = mask if axis == 0 else mask.T.copy()
+    lines, bands = _separation_bands(working, minimum, repair=False)
+    if not bands:
+        lines, bands = _separation_bands(working, minimum, repair=True)
+    return (lines if axis == 0 else lines.T.copy()), [position for position, _ in bands]
+
+
+def _recover_short_fold_axes(mask, horizontal, rows, vertical, columns):
+    # Padding and axis compression can shorten the printed span relative to
+    # the deskewed canvas. Require a miter at the end of OX to relax the span
+    # thresholds. A ruling that continues past the intersection keeps the
+    # ordinary guide thresholds.
+    short_h, h_bands = _separation_bands(mask, .42, repair=True, allow_single_corner=True) if not rows else (None, [])
+    short_v, v_bands = _separation_bands(mask.T.copy(), .50, repair=True, allow_single_corner=True) if not columns else (None, [])
+    miters = _detect_miter_lines_45(255 - mask, rows or [y for y, _ in h_bands],
+                                   columns or [x for x, _ in v_bands])
+    horizontal_support = horizontal if rows else short_h
+    fold_x = set()
+    fold_y = set()
+    for miter in miters:
+        y = int(miter.y_ox)
+        support = np.flatnonzero(horizontal_support[max(0, y - 2):y + 3].any(axis=0))
+        if support.size and abs(support[-1] - miter.x_oz) <= max(5, .012 * min(mask.shape)):
+            fold_x.add(miter.x_oz)
+            fold_y.add(miter.y_ox)
+    for position, band in h_bands:
+        if position in fold_y:
+            horizontal[band] = short_h[band]
+            rows.append(position)
+    for position, band in v_bands:
+        if position in fold_x:
+            vertical[:, band] = short_v[band].T
+            columns.append(position)
 
 
 def separate_guides(mask, unit):
     horizontal, rows = separations(mask, 0, .49)
     vertical, columns = separations(mask, 1, .58)
+    if not rows or not columns:
+        _recover_short_fold_axes(mask, horizontal, rows, vertical, columns)
     guides = cv2.bitwise_or(horizontal, vertical)
     if rows:
         # A long oblique transfer line starts at the horizontal datum to the
@@ -118,6 +171,7 @@ def _detect_miter_lines_45(
         return []
     mask = _ink_mask(gray)
     height, width = mask.shape
+    min_slope, max_slope = .78, 1.28
     miters = []
     for y_ox in horizontal_guides_y:
         for x_oz in vertical_guides_x:
@@ -138,8 +192,14 @@ def _detect_miter_lines_45(
                 dx, dy = bx - x, by - y
                 # Both endpoints lie in the lower-right quadrant, so the first
                 # endpoint is the closest point of the segment to the datum.
-                if dx > 0 and .75 <= dy / dx <= 1.33 and np.hypot(x, y) <= 20:
-                    candidates.append((x, y, bx, by, dy / dx, float(np.hypot(dx, dy))))
+                if dx <= 0:
+                    continue
+                slope = dy / dx
+                # Starting near the guides is insufficient. The extended
+                # diagonal must also pass through their common fold datum.
+                if (min_slope <= slope <= max_slope and np.hypot(x, y) <= 20
+                        and abs(y - slope * x) <= max(6, .008 * min(height, width)) * np.hypot(1, slope)):
+                    candidates.append((x, y, bx, by, slope, float(np.hypot(dx, dy))))
             if not candidates:
                 continue
             # Aggregate duplicate Hough hits along the same stroke. Do not
@@ -157,7 +217,31 @@ def _detect_miter_lines_45(
             mid_x = (hits[:, 0] + hits[:, 2]) * .5
             mid_y = (hits[:, 1] + hits[:, 3]) * .5
             offset = float(np.average(mid_y - slope * mid_x, weights=weights))
-            left, right = float(hits[:, 0].min()), float(hits[:, 2].max())
+            left = max(0., float(hits[:, 0].min()))
+            right = min(float(quadrant.shape[1] - 1), float(hits[:, 2].max()))
+            if left >= right:
+                continue
+            # Hough endpoints can occupy opposite edges of a thick raster
+            # stroke. Fit its column centers away from the datum and end cap.
+            columns = np.arange(round(left + .15 * (right - left)), round(right - .15 * (right - left)))
+            band = np.arange(-5, 6)
+            rows = np.rint(slope * columns + offset).astype(int)[:, None] + band
+            ink = ((rows >= 0) & (rows < quadrant.shape[0])
+                   & (quadrant[rows.clip(0, quadrant.shape[0] - 1), columns[:, None]] != 0))
+            supported = ink.any(axis=1) & ~ink[:, 0] & ~ink[:, -1]
+            if supported.sum() >= max(12, .75 * len(columns)):
+                centers = (rows[supported] * ink[supported]).sum(axis=1) / ink[supported].sum(axis=1)
+                fitted_slope, fitted_offset = np.polyfit(columns[supported], centers, 1)
+                if isfinite(fitted_slope) and min_slope <= fitted_slope <= max_slope and isfinite(fitted_offset):
+                    slope, offset = fitted_slope, fitted_offset
+            # Check the original ink along the extrapolated line just beyond
+            # the fold strokes. A detached edge can point back to the datum.
+            near_x = np.arange(4, min(9, quadrant.shape[1]))
+            near_y = np.rint(slope * near_x + offset).astype(int)[:, None] + np.arange(-2, 3)
+            near_ink = ((near_y >= 4) & (near_y < quadrant.shape[0])
+                        & (quadrant[near_y.clip(0, quadrant.shape[0] - 1), near_x[:, None]] != 0))
+            if np.count_nonzero(near_ink.any(axis=1)) < 3:
+                continue
             miters.append(MiterLine45(
                 x_oz=float(x_oz), y_ox=float(y_ox), slope=slope,
                 p1=(x_oz + left, y_ox + slope * left + offset),

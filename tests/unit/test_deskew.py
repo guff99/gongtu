@@ -40,6 +40,27 @@ def test_deskew_estimates_signed_angle_and_respects_limits(angle, applied, warni
         assert result.image_bytes == source
 
 
+def test_estimate_angle_ignores_a_long_slanted_geometry_edge():
+    from gongtu_v2.vision.deskew import estimate_angle
+
+    gray = np.full((400, 500), 255, dtype=np.uint8)
+    cv2.line(gray, (25, 60), (475, 172), 0, 3, cv2.LINE_AA)
+    cv2.line(gray, (110, 285), (275, 294), 0, 3, cv2.LINE_AA)
+
+    assert estimate_angle(gray) == pytest.approx(3, abs=.3)
+
+
+def test_estimate_angle_uses_separate_fragments_of_an_axis():
+    from gongtu_v2.vision.deskew import estimate_angle
+
+    gray = np.full((400, 500), 255, dtype=np.uint8)
+    for start in (55, 150, 245, 340):
+        y = round(200 - start * np.tan(np.deg2rad(3)))
+        cv2.line(gray, (start, y), (start + 69, y - 4), 0, 3, cv2.LINE_AA)
+
+    assert estimate_angle(gray) == pytest.approx(-3, abs=.5)
+
+
 def test_affine_composition_and_nested_trace_round_trip():
     from gongtu_v2.vision.deskew import (
         back_project_pixel_records, compose_render_frame_inverse, deskew_drawing,

@@ -11,10 +11,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from gongtu_v2.contracts import BBox, OrthoViewName
+from gongtu_v2.contracts import OrthoViewName
 
 from .anchor_snap import _fit_stroke
-from .arcs import detect_arcs
+from .arcs import detect_circle_center_curves
 from .view_regions import LoadedViewLayout
 
 Style = Literal["solid", "dashed"]
@@ -28,6 +28,7 @@ class Candidate:
     point: tuple[float, float]
     kind: str
     radius: float | None = None
+    axes: tuple[float, float] | None = None
 
     @property
     def key(self) -> str:
@@ -152,11 +153,10 @@ def _view_at(point, loaded):
 
 
 def _curve_candidates(mask):
-    params = {"suppress_text": False, "min_radius_px": 4., "min_sagitta_px": 2.}
-    for curve in detect_arcs(mask, params=params):
+    for curve, axes in detect_circle_center_curves(mask):
         center = np.asarray(curve["center"])
-        radius = curve.get("radius")
-        yield center, "circle_center", radius
+        radius = axes[1] if axes else curve["radius"]
+        yield center, "circle_center", radius, axes
         angle = np.radians(curve.get("angle_deg", 0))
         a, b = curve["axes"] if "axes" in curve else (radius, radius)
         rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
@@ -167,7 +167,7 @@ def _curve_candidates(mask):
             theta = degrees(atan2(delta[1], delta[0]))
             arc = (theta - curve["start_angle_deg"]) % 360
             if arc <= curve["end_angle_deg"] - curve["start_angle_deg"] + 1:
-                yield center + delta, "endpoint", None
+                yield center + delta, "endpoint", None, None
 
 
 def _dot_candidates(mask):
@@ -232,16 +232,17 @@ def extract_candidates(loaded: LoadedViewLayout, *, dash_gap: float | None = Non
         origin = np.array((box.x, box.y))
         crop = mask[box.y:box.y+box.h, box.x:box.x+box.w]
         if crop.size:
-            curves.extend((p+origin, kind, radius) for p, kind, radius in _curve_candidates(crop))
+            curves.extend((p+origin, kind, radius, axes) for p, kind, radius, axes in _curve_candidates(crop))
     curves.extend(_curve_candidates(mask))
-    circles = [(p, radius) for p, kind, radius in curves if kind == "circle_center" and radius is not None]
+    circles = [(p, np.asarray(axes or (radius, radius))) for p, kind, radius, axes in curves
+               if kind == "circle_center"]
 
     def follows_circle(chain):
         # LSD also fits chords to circles. They do not support straight-line
         # adjacency or line intersections, even when their endpoints nearly meet.
         samples = np.array((chain.first, (chain.first+chain.last)/2, chain.last))
-        return any(np.max(abs(np.linalg.norm(samples-center, axis=1)-radius)) <= 3.5
-                   for center, radius in circles)
+        return any(np.max(abs(np.linalg.norm((samples-center) / axes, axis=1)-1)) * min(axes) <= 3.5
+                   for center, axes in circles)
 
     chains = [chain for chain in chains if chain.guide or not follows_circle(chain)]
     hits = []
@@ -250,14 +251,14 @@ def extract_candidates(loaded: LoadedViewLayout, *, dash_gap: float | None = Non
             hits.append((point, "axis_point" if a.guide or b.guide else "intersection", None))
     hits += [(np.array([x, y]), "axis_point", None) for x in evidence.vertical_guides_x
              for y in evidence.horizontal_guides_y]
-    features = hits + list(_dot_candidates(mask)) + curves
+    features = [(p, kind, radius, None) for p, kind, radius in hits + list(_dot_candidates(mask))] + curves
     if loaded.foreground_mask.size:
-        features.extend((p, "isolated_point", None) for p in _hollow_marker_centers(loaded.foreground_mask))
-    features += [(p, "endpoint", None) for chain in chains if not chain.guide
+        features.extend((p, "isolated_point", None, None) for p in _hollow_marker_centers(loaded.foreground_mask))
+    features += [(p, "endpoint", None, None) for chain in chains if not chain.guide
                  for p in (chain.first, chain.last)]
     points = []
     buckets = defaultdict(list)
-    for point, kind, radius in sorted(features, key=lambda row: (_PRIORITY[row[1]], *row[0])):
+    for point, kind, radius, axes in sorted(features, key=lambda row: (_PRIORITY[row[1]], *row[0])):
         x, y = point
         if not (0 <= x < width and 0 <= y < height):
             continue
@@ -271,7 +272,7 @@ def extract_candidates(loaded: LoadedViewLayout, *, dash_gap: float | None = Non
             continue
         buckets[bx, by].append(point)
         view = _view_at(point, loaded)
-        points.append(Candidate(str(len(points)), view, tuple(point.tolist()), kind, radius))
+        points.append(Candidate(str(len(points)), view, tuple(point.tolist()), kind, radius, axes))
 
     coordinates = np.asarray([p.point for p in points], dtype=float).reshape(-1, 2)
     groups, edges, degree = [], {}, Counter()

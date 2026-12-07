@@ -301,17 +301,20 @@ def evaluate_benchmark_results(
     results_by_task: Mapping[str, tuple[SolveResult, ProblemViewLayout | None]],
 ) -> dict[str, Any]:
     """Score every reference slot, keeping the layout prerequisite separate."""
-    annotations = {
-        "q05": {"solver_status": "blocked_scale", "grading_status": "pending",
-                "note": "The problem image lacks an independent physical scale for the 15 mm distance."},
-        "q03": {"note": "The printed front-view left slanted edge overshoots by about 25 px."},
-    }
     by_task = {}
     catalog_path = benchmark_root / "data/eval/final_exam/tasks.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8-sig")) if catalog_path.is_file() else []
     tasks = catalog["tasks"] if isinstance(catalog, dict) else catalog
-    text_slots = {(task["id"], slot["id"]): slot for task in tasks for slot in task.get("subtasks", [])
-                  if slot.get("target") == "text" or slot.get("kind") == "text"}
+    annotations = {}
+    scale_blocked_tasks = set()
+    for task in tasks:
+        if note := task.get("note"):
+            annotations[task["id"]] = {"note": note}
+        if (blocker := task.get("blocked")) and blocker.get("code") == SolveStatus.BLOCKED_SCALE:
+            scale_blocked_tasks.add(task["id"])
+            annotations[task["id"]] = {"solver_status": SolveStatus.BLOCKED_SCALE.value,
+                                       "grading_status": "pending", "note": blocker["reason"]}
+    catalog_slots = {(task["id"], slot["id"]): slot for task in tasks for slot in task.get("subtasks", [])}
     with _benchmark_scorer(benchmark_root) as scorer:
         contract = scorer.load_contract()
         slots_by_task = {}
@@ -319,11 +322,11 @@ def evaluate_benchmark_results(
             slots_by_task.setdefault(slot["task_id"], []).append(slot)
         for task_id, slots in slots_by_task.items():
             result, layout = results_by_task.get(task_id, (None, None))
-            lookup_slots = [{**text_slots.get((task_id, _slot_id(slot)), {}), **slot}
+            lookup_slots = [{**catalog_slots.get((task_id, _slot_id(slot)), {}), **slot}
                             if slot.get("kind") == "text" else slot for slot in slots]
             submissions = _build_answers(lookup_slots, result, layout, task_id=task_id) if result is not None else []
             items = []
-            for slot in slots:
+            for slot, lookup in zip(slots, lookup_slots):
                 slot_id = _slot_id(slot)
                 prerequisite = slot.get("kind") == "prerequisite"
                 answers = [_prerequisite(layout)] * max(1, len(submissions)) if prerequisite else [
@@ -332,10 +335,15 @@ def evaluate_benchmark_results(
                     if _matches_method(slot, candidate)
                 ]
                 scoring_slot = slot
-                if task_id == "q05" and (
-                    (result is not None and result.status == SolveStatus.BLOCKED_SCALE)
-                    or slot.get("symbolic_only")
-                ):
+                unit_slot = slot.get("kind") == "text" and any(
+                    isinstance(name, str) and name.endswith("_mm") for name in (lookup.get("fill_slot"), slot_id)
+                )
+                catalog_slot = catalog_slots.get((task_id, slot_id), {})
+                needs_scale = slot.get("requires_physical_scale", catalog_slot.get("requires_physical_scale"))
+                scale_dependent = (task_id in scale_blocked_tasks
+                                   or needs_scale is True or unit_slot)
+                if slot.get("symbolic_only") or (scale_dependent and not prerequisite
+                                                and result is not None and result.status == SolveStatus.BLOCKED_SCALE):
                     scoring_slot = {**slot, "status": "blocked_scale"}
                 graded = [scorer.score_reference_slot(scoring_slot, answer, contract=contract).as_dict()
                           for answer in (answers or [None])]

@@ -407,6 +407,11 @@ def test_benchmark_submission_and_read_only_scoring(tmp_path):
 
     benchmark = tmp_path / "benchmark"
     _write_benchmark_grading(benchmark, slots)
+    catalog = benchmark / "data/eval/final_exam/tasks.json"
+    catalog.write_text(json.dumps({"tasks": [
+        {"id": "q03", "note": "The printed edge overshoots."},
+        {"id": "q05", "blocked": {"code": "blocked_scale", "reason": "The image has no independent scale."}},
+    ]}), encoding="utf-8")
     before = {p.relative_to(benchmark): p.read_bytes() for p in benchmark.rglob("*") if p.is_file()}
 
     frame = RenderFrame(origin=(10, 20), scale_x=2, scale_y=-3)
@@ -448,5 +453,9 @@ def test_benchmark_submission_and_read_only_scoring(tmp_path):
     assert all(statuses[f"q01-{n}"] == "pass" for n in range(3, 7))
     assert statuses["q05-1"] == "pending"
     assert statuses["q13-4"] == statuses["q13-5"] == statuses["q14-1"] == "pass"
-    assert set(report["annotations"]) == {"q03", "q05"}
+    assert report["annotations"] == {
+        "q03": {"note": "The printed edge overshoots."},
+        "q05": {"solver_status": "blocked_scale", "grading_status": "pending",
+                "note": "The image has no independent scale."},
+    }
     assert before == {p.relative_to(benchmark): p.read_bytes() for p in benchmark.rglob("*") if p.is_file()}

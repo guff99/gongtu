@@ -4,7 +4,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import combinations
-from math import ceil, dist, floor, isfinite
+from math import ceil, dist, floor, hypot, isfinite
 from typing import Literal
 
 import cv2
@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from gongtu_v2.contracts import BBox, MiterLine45, OrthoViewName
 
-from .arcs import detect_arcs
+from .arcs import detect_circle_center_curves
 
 
 class RawAnchor(BaseModel):
@@ -60,6 +60,7 @@ class SnappedAnchor(BaseModel):
     object_id: str | None = None
     hidden_bracket: bool = False
     fitted_radius_px: float | None = None
+    fitted_axes_px: tuple[float, float] | None = None
 
 
 class AlignmentReport(BaseModel):
@@ -84,6 +85,7 @@ class _Candidate:
     point: tuple[float, float]
     kind: str
     radius: float | None = None
+    axes: tuple[float, float] | None = None
 
 
 def _sample(image: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -241,14 +243,12 @@ def _point_candidates(
 def _circle_candidates(ink: np.ndarray, hint: float | None) -> list[_Candidate]:
     tolerance = 0.0 if hint is None else max(3., .25 * hint)
     # Tight curves can turn sharply across the detector's sampling interval.
-    params = {"min_radius_px": 4., "min_sagitta_px": 2., "suppress_text": False,
-              "corner_angle_deg": 70.}
+    params = {"corner_angle_deg": 70.}
     if hint is not None:
         params.update(min_radius_px=max(2., hint - tolerance), max_radius_px=hint + tolerance)
     return [
-        _Candidate(tuple(curve["center"]), curve["kind"], curve["radius"])
-        for curve in detect_arcs(ink, params=params)
-        if curve["kind"] in ("circle", "arc")
+        _Candidate(tuple(curve["center"]), curve["kind"], axes[1] if axes else curve["radius"], axes)
+        for curve, axes in detect_circle_center_curves(ink, **params)
     ]
 
 
@@ -267,12 +267,17 @@ def snap_anchor(
     if raw is None:
         raise ValueError("Local snapping requires approx_px")
     x, y = raw
+    image_diagonal = hypot(height, width)
+    radius = min(radius, image_diagonal)
     hint = anchor.radius_hint_px if anchor.kind == "circle_center" else None
+    # An impossible hint leaves the radius to the observed ink.
+    if hint is not None and hint > image_diagonal:
+        hint = None
     # The center must be in range, while its circumference may extend farther.
     window = radius
     if anchor.kind == "circle_center":
         extent = max(height, width) * .55 if hint is None else hint + max(3., .25 * hint)
-        window += extent
+        window = min(radius + extent, image_diagonal)
     left, top = max(0, floor(x - window)), max(0, floor(y - window))
     right, bottom = min(width, ceil(x + window) + 1), min(height, ceil(y + window) + 1)
     best = None
@@ -324,6 +329,7 @@ def snap_anchor(
         feature_kind=anchor.kind if best is None else best.kind,
         object_id=anchor.object_id, hidden_bracket=anchor.hidden_bracket,
         fitted_radius_px=None if best is None else best.radius,
+        fitted_axes_px=None if best is None else best.axes,
     )
 
 
