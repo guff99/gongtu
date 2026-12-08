@@ -1,11 +1,13 @@
 import base64
 import json
+from math import pi
 import os
 from pathlib import Path
 import re
 import shutil
 
 import cadquery as cq
+import numpy as np
 from PIL import Image
 import pytest
 
@@ -262,6 +264,71 @@ def test_geometry_transforms_affine_and_preserves_scorer_metadata():
     ]
     assert transformed["render_frame"] == frame.to_grading_dict()
     assert projection.lines[0].start == (1, 2)
+
+
+def _assert_projected_conic_chords(vertices, frame, center, basis_u, basis_v, interval):
+    assert 8 <= len(vertices) - 1 <= 512
+    start, end = interval
+    basis = np.column_stack((basis_u, basis_v))
+    vertices = np.asarray(vertices)
+    engineering = np.array([frame.inverse(*vertex) for vertex in vertices])
+    unit = np.linalg.solve(basis, (engineering - center).T).T
+    assert np.linalg.norm(unit, axis=1) == pytest.approx(np.ones(len(vertices)))
+    angles = np.unwrap(np.arctan2(unit[:, 1], unit[:, 0]))
+    angles += start - angles[0]
+    assert angles[-1] == pytest.approx(end)
+    assert np.all(np.diff(angles) > 0)
+    assert vertices[0] == pytest.approx(frame.apply(*(center + basis @ [np.cos(start), np.sin(start)])))
+    for left, right, t0, t1 in zip(vertices, vertices[1:], angles, angles[1:]):
+        theta = np.linspace(t0, t1, 25)
+        engineering = center + np.column_stack((np.cos(theta), np.sin(theta))) @ basis.T
+        pixels = np.array([frame.apply(*point) for point in engineering])
+        chord = right - left
+        fractions = np.clip((pixels - left) @ chord / (chord @ chord), 0, 1)
+        assert np.max(np.linalg.norm(pixels - left - fractions[:, None] * chord, axis=1)) <= .5
+
+
+@pytest.mark.parametrize("kind, parameters, basis_u, basis_v, interval", [
+    ("circle", {"radius": 180}, (180, 0), (0, 180), (0, 2 * pi)),
+    ("arc", {"radius": 180, "interval": (.35, 4.3)}, (180, 0), (0, 180), (.35, 4.3)),
+    ("ellipse", {"basis_u": (162, 28), "basis_v": (-24, 53)}, (162, 28), (-24, 53), (0, 2 * pi)),
+])
+def test_grading_projection_resamples_analytic_conics_under_homography(kind, parameters, basis_u, basis_v, interval):
+    frame = RenderFrame(origin=(40, 70), scale_x=3, scale_y=-2,
+                        homography=[3, .6, 40, .3, -2, 70, -.002, .0007, 1])
+    center = (45, 65)
+    projection = ViewProjection2D(curves=[Curve2D(type=kind, center=center, vertices=[], **parameters)])
+
+    transformed = transform_projection_to_problem_px(projection, frame)
+
+    assert transformed["render_frame"]["frame_version"] == "v2_homography"
+    assert transformed["render_frame"]["homography"] == frame.homography
+    curve, = transformed["curves"]
+    assert curve["type"] == kind
+    _assert_projected_conic_chords(curve["vertices"], frame, center, basis_u, basis_v, interval)
+    smaller_frame = frame.compose_left((.001, 0, 0, 0, .001, 0, 0, 0, 1))
+    smaller, = transform_projection_to_problem_px(projection, smaller_frame)["curves"]
+    assert len(smaller["vertices"]) < len(curve["vertices"])
+
+
+def test_grading_step_arc_resamples_in_problem_pixels():
+    frame = RenderFrame(origin=(40, 70), scale_x=4, scale_y=-3,
+                        homography=[4, .7, 40, .2, -3, 70, -.001, .0004, 1])
+    center, radius, interval = (80, 90), 350, (.5, 4.8)
+    step = {"view": "front", "entities": [{
+        "kind": "arc", "angle_unit": "rad",
+        "coordinates": {"center": center, "radius": radius, "start_angle": interval[0], "end_angle": interval[1]},
+    }]}
+    result = SolveResult(status="solved", route="descriptive_geometry", candidates=[SolveCandidate(
+        render_frames={"front": frame}, steps=[step],
+    )])
+
+    answers, = build_subtask_answers({"subtasks": [{"id": "construction", "kind": "steps"}]}, result)
+
+    arc, = answers["construction"]["steps"][0]["entities"]
+    assert arc["kind"] == "polyline" and arc["coord_frame"] == "problem_px" and "angle_unit" not in arc
+    _assert_projected_conic_chords(arc["coordinates"], frame, center, (radius, 0), (0, radius), interval)
+    assert step["entities"][0]["kind"] == "arc"
 
 
 def _write_benchmark_grading(benchmark, slots):

@@ -14,10 +14,10 @@ class AppConfig(BaseModel):
     fast_llm_api_key: str | None = Field(default=None, repr=False)
     strong_llm_base_url: str | None = None
     strong_llm_api_key: str | None = Field(default=None, repr=False)
-    fast_vlm_model: str = "qwen3-vl-flash"
+    fast_vlm_model: str = "qwen4-max"
     fast_vlm_thinking: bool = False
     fast_vlm_timeout_s: int = Field(default=15, gt=0)
-    strong_vlm_model: str = "qwen3-vl-plus"
+    strong_vlm_model: str = "qwen4-max"
     strong_vlm_thinking: str = "medium"
     strong_vlm_timeout_s: int = Field(default=45, gt=0)
     max_refinement_rounds: int = Field(default=2, ge=0)

@@ -63,6 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     evaluate.add_argument("--benchmark-root", required=True, type=Path)
     evaluate.add_argument("--dataset-type", choices=("auto", "final_exam", "blind"), default="auto")
     evaluate.add_argument("--tasks", help="Comma-separated task IDs")
+    evaluate.add_argument("--concurrency", type=int, default=1, help="Concurrent evaluation workers")
     evaluate.add_argument("--score-only", action="store_true",
                           help="Score existing solution.json outputs offline without calling any VLM")
     for command in (solve, evaluate):
@@ -137,7 +138,8 @@ def _run_command(args: argparse.Namespace) -> int:
             from gongtu_v2.eval.runner import run_evaluation
 
             report = run_evaluation(args.benchmark_root, args.out, config=load_config(args.env), task_ids=tasks,
-                                    dataset_type=kind, export_html=not args.no_html, excluded_task_ids=excluded)
+                                    dataset_type=kind, export_html=not args.no_html, excluded_task_ids=excluded,
+                                    concurrency=args.concurrency)
         if args.json:
             print(json.dumps(report, indent=2))
         else:

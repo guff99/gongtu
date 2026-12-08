@@ -1,9 +1,11 @@
 """Serializable contracts shared by drawing solvers, renderers, and graders."""
 
+from collections.abc import Sequence
 from enum import StrEnum
-from typing import Annotated, Any, Literal
+from math import isfinite
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class SolveStatus(StrEnum):
@@ -25,6 +27,17 @@ class SolveStatus(StrEnum):
     EXPORT_FAILED = "export_failed"
 
 
+class FailureStage(StrEnum):
+    INPUT_ROUTING = "input_routing"
+    REGISTRATION_DESKEW = "registration_deskew"
+    DRAFT_PARSE_AST = "draft_parse_ast"
+    SANDBOX_TIMEOUT_TRANSPORT = "sandbox_timeout_transport"
+    BREP_KERNEL = "brep_kernel"
+    HLR_PROJECTION = "hlr_projection"
+    VERIFIER_POLARITY = "verifier_polarity"
+    EXPORT_POSTCHECK = "export_postcheck"
+
+
 OrthoViewName = Literal["front", "top", "left"]
 ViewName = Literal["front", "top", "left", "iso"]
 RouteType = Literal["descriptive_geometry", "solid_orthographic", "mechanical_part", "unsupported"]
@@ -38,10 +51,11 @@ _AffineMatrix = tuple[_FiniteFloat, _FiniteFloat, _FiniteFloat, _FiniteFloat, _F
 
 
 class RenderFrame(BaseModel):
-    """Map engineering coordinates to pixels with a row-major 2x3 affine matrix.
+    """Map engineering pixels to problem pixels with a row-major transform.
 
     A standard frame uses a positive horizontal and negative vertical scale.
-    An explicit matrix takes precedence over the origin and scales.
+    A homography takes precedence over an explicit affine matrix, which takes
+    precedence over the origin and scales.
     """
 
     origin: _XY
@@ -50,18 +64,80 @@ class RenderFrame(BaseModel):
     matrix: _AffineMatrix | None = None
     anisotropic_scan_ratio: _FiniteFloat = 1.0
     mode: str = "similarity"
+    homography: list[_FiniteFloat] | None = Field(default=None, min_length=9, max_length=9)
+    frame_version: Literal["v1_affine", "v2_homography"] = "v1_affine"
+
+    @model_validator(mode="after")
+    def _canonicalize_homography(self) -> Self:
+        if self.homography is None:
+            if self.frame_version == "v2_homography":
+                raise ValueError("v2_homography requires a homography")
+            return self
+
+        divisor = self.homography[8]
+        if abs(divisor) <= 1e-8:
+            raise ValueError("Homography requires abs(h[8]) > 1e-8")
+        normalized = [value / divisor for value in self.homography]
+        if not all(map(isfinite, normalized)):
+            raise ValueError("Canonicalized homography must be finite")
+        self.homography = normalized
+        self.frame_version = "v2_homography"
+        return self
 
     def to_matrix_2x3(self) -> tuple[float, float, float, float, float, float]:
+        if self.homography is not None:
+            raise ValueError("RenderFrame uses 3x3 homography; 2x3 affine matrix unavailable")
         if self.matrix is not None:
             return self.matrix
         ox, oy = self.origin
         return self.scale_x, 0.0, ox, 0.0, self.scale_y, oy
 
+    def to_matrix_3x3(self) -> tuple[float, ...]:
+        if self.homography is not None:
+            return tuple(self.homography)
+        return (*self.to_matrix_2x3(), 0.0, 0.0, 1.0)
+
+    @staticmethod
+    def _project(matrix: Sequence[float], x: float, y: float, z: float = 1.0) -> tuple[float, float]:
+        a, b, c, d, e, f, g, h, i = matrix
+        denominator = g * x + h * y + i * z
+        if denominator == 0.0:
+            raise ValueError("Render frame has a zero homogeneous denominator")
+        return (a * x + b * y + c * z) / denominator, (d * x + e * y + f * z) / denominator
+
+    @staticmethod
+    def _projective_adjugate(matrix: Sequence[float]) -> tuple[tuple[float, ...], tuple[float, float, float]]:
+        # Normalize the rows before forming cofactors to limit overflow and underflow.
+        x_scale = max(map(abs, matrix[:3]))
+        y_scale = max(map(abs, matrix[3:6]))
+        z_scale = max(map(abs, matrix[6:]))
+        if min(x_scale, y_scale, z_scale) == 0.0:
+            raise ValueError("Render frame is singular")
+        a, b, c = (value / x_scale for value in matrix[:3])
+        d, e, f = (value / y_scale for value in matrix[3:6])
+        g, h, i = (value / z_scale for value in matrix[6:])
+        adjugate = (
+            e * i - f * h, c * h - b * i, b * f - c * e,
+            f * g - d * i, a * i - c * g, c * d - a * f,
+            d * h - e * g, b * g - a * h, a * e - b * d,
+        )
+        determinant = a * adjugate[0] + b * adjugate[3] + c * adjugate[6]
+        if determinant == 0.0:
+            raise ValueError("Render frame is singular")
+        return adjugate, (x_scale, y_scale, z_scale)
+
     def apply(self, u: float, v: float) -> tuple[float, float]:
+        if self.homography is not None:
+            self._projective_adjugate(self.homography)
+            return self._project(self.homography, u, v)
         a, b, c, d, e, f = self.to_matrix_2x3()
         return a * u + b * v + c, d * u + e * v + f
 
     def inverse(self, px: float, py: float) -> tuple[float, float]:
+        if self.homography is not None:
+            adjugate, (x_scale, y_scale, z_scale) = self._projective_adjugate(self.homography)
+            # The determinant is a common factor and cancels in homogeneous division.
+            return self._project(adjugate, px / x_scale, py / y_scale, 1.0 / z_scale)
         a, b, c, d, e, f = self.to_matrix_2x3()
         # Normalize each row to keep the determinant within floating-point range.
         x_scale, y_scale = max(abs(a), abs(b)), max(abs(d), abs(e))
@@ -75,13 +151,38 @@ class RenderFrame(BaseModel):
         x, y = (px - c) / x_scale, (py - f) / y_scale
         return (e * x - b * y) / determinant, (a * y - d * x) / determinant
 
+    def compose_left(self, matrix_3x3: Sequence[float]) -> "RenderFrame":
+        if len(matrix_3x3) != 9 or not all(map(isfinite, matrix_3x3)):
+            raise ValueError("Expected a 3x3 matrix with nine finite values")
+        current = self.to_matrix_3x3()
+        product = [
+            sum(matrix_3x3[row + k] * current[3 * k + col] for k in range(3))
+            for row in (0, 3, 6)
+            for col in range(3)
+        ]
+        fields = self.model_dump()
+        g, h, i = matrix_3x3[6:]
+        if self.homography is None and max(abs(g), abs(h), abs(i - 1.0)) <= 1e-12:
+            a, b, c, d, e, f = product[:6]
+            fields.update(matrix=(a, b, c, d, e, f), origin=(c, f), scale_x=a, scale_y=e)
+        else:
+            fields.update(matrix=None, homography=product)
+        return RenderFrame.model_validate(fields)
+
+    def translate(self, dx: float, dy: float) -> "RenderFrame":
+        return self.compose_left((1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0))
+
     def to_grading_dict(self) -> dict:
-        return {
+        result = {
             "origin": list(self.origin),
             "scale_x": self.scale_x,
             "scale_y": self.scale_y,
-            "matrix": list(self.to_matrix_2x3()),
         }
+        if self.homography is not None:
+            result.update(frame_version="v2_homography", homography=list(self.homography))
+        else:
+            result["matrix"] = list(self.to_matrix_2x3())
+        return result
 
 
 class Point2D(BaseModel):
@@ -114,6 +215,7 @@ class Curve2D(BaseModel):
     basis_u: _XY | None = None
     basis_v: _XY | None = None
     interval: _XY | None = None
+    branch_sign: Literal[-1, 1] | None = None
 
 
 class ViewProjection2D(BaseModel):
@@ -225,3 +327,5 @@ class SolveResult(BaseModel):
     validation: dict[str, Any] = Field(default_factory=dict)
     artifacts: SolveArtifacts = Field(default_factory=SolveArtifacts)
     diagnostics: list[str] = Field(default_factory=list)
+    failure_stage: FailureStage | None = None
+    alternative_candidates: list[SolveCandidate] = Field(default_factory=list)

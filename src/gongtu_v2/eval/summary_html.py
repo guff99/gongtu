@@ -14,8 +14,8 @@ import cv2
 import numpy as np
 
 from gongtu_v2.cli import DEFAULT_EXCLUDED_BENCHMARK_TASKS
+from gongtu_v2.eval.routes import EXAM_ROUTES as _EXAM_ROUTES
 from gongtu_v2.eval.scorer import validate_output_location
-from gongtu_v2.orchestrator import _EXAM_ROUTES
 
 
 _VERIFIED = {"solved", "candidate_consistent"}
@@ -185,14 +185,34 @@ def _artifact_details(paths, report_dir):
     return f'<h4>评测文件</h4><div class="links">{links}</div>' if links else ""
 
 
-def _model_output(folder, report_dir, best_round, status, reason, lesson, comparisons):
-    overlay = _image_uri(folder / f"overlay_round_{best_round}.png") if type(best_round) is int else None
-    if overlay:
-        result = _zoom_image(overlay, f"第 {best_round} 轮诊断叠图")
-    elif lesson:
+def _selected_overlay(folder, validation):
+    value = validation.get("selected_overlay_path")
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    for candidate in (folder / path, path):
+        try:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(folder.resolve()) and resolved.is_file():
+                return resolved
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _model_output(folder, report_dir, overlays, status, reason, lesson, comparisons):
+    for path in overlays:
+        if overlay := _image_uri(path):
+            round_number = re.fullmatch(r"overlay_round_(\d+)", path.stem)
+            label = f"第 {round_number[1]} 轮诊断叠图" if round_number else "选中候选叠图"
+            result = _zoom_image(overlay, label)
+            break
+    else:
+        result = None
+    if result is None and lesson:
         result = (f'<iframe src="{_href(lesson, report_dir)}" title="{folder.name} 交互课程" '
                   'loading="lazy"></iframe>')
-    else:
+    elif result is None:
         result = f'<div class="placeholder"><strong>{_text(status)}</strong><p>{_text(reason)}</p></div>'
     thumbs = [_zoom_image(uri, path.stem) for path in comparisons if (uri := _image_uri(path))]
     if thumbs:
@@ -217,9 +237,13 @@ def _task_card(task, solution, run, items, folder, root, report_dir):
     validation = solution.get("validation") or {}
     highlights, metrics_table = _metrics(validation)
     overlays = sorted(folder.glob("overlay_round_*.png"))
+    best_round = validation.get("best_round")
+    fallback = folder / f"overlay_round_{best_round}.png" if type(best_round) is int else None
+    selected = _selected_overlay(folder, validation)
+    previews = list(dict.fromkeys(path for path in (selected, fallback, *reversed(overlays)) if path is not None))
     comparisons = sorted(folder.glob("comparison_round_*.png"))
     lessons = [path for path in [folder / "lesson.html", *sorted(folder.glob("lesson_*.html"))] if path.is_file()]
-    model = _model_output(folder, report_dir, validation.get("best_round"), status, reason,
+    model = _model_output(folder, report_dir, previews, status, reason,
                           lessons[0] if lessons else None, comparisons)
     badge = _badge("未运行" if state == "missing" else status, state)
     grade_tones = {"correct": "verified", "wrong": "failed", "pending": "pending"}
@@ -232,7 +256,8 @@ def _task_card(task, solution, run, items, folder, root, report_dir):
         + (f"<h4>逐视图 Chamfer</h4>{metrics_table}" if metrics_table else "")
         + _grader_details(items)
         + _artifact_details([folder / "solution.json", *lessons, folder / "model.step",
-                             *overlays, *comparisons], report_dir)
+                             *dict.fromkeys(path for path in (selected, *overlays) if path is not None),
+                             *comparisons], report_dir)
     )
     detail_html = f'<details><summary>评测明细与文件</summary>{details}</details>' if details else ""
     metrics_html = f'<p class="metrics">{highlights}</p>' if highlights else ""

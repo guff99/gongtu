@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 
 from gongtu_v2.config import AppConfig
-from gongtu_v2.contracts import BBox, RouteDecision, SolveStatus
+from gongtu_v2.contracts import BBox, RenderFrame, RouteDecision, SolveStatus
 from gongtu_v2.llm.client import LLMCallRecord, LLMResponse
 from gongtu_v2.router.classifier import classify_problem
 from gongtu_v2.solvers.solid import pipeline
 from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu_v2.solvers.solid.line_style import evaluate_view_line_styles
 from gongtu_v2.solvers.solid.verifier import (
     render_diagnostic_overlay,
     render_view_highlight_overlays,
@@ -29,7 +30,7 @@ def _png(data):
 
 @pytest.mark.parametrize(("kind", "dotted", "partial", "flip"), [
     ("solid", True, False, "solid_on_dashed"),
-    ("solid", True, True, None),
+    ("solid", True, True, "solid_on_dashed"),
     ("dashed", False, False, "dashed_on_solid"),
     ("dashed", False, True, "dashed_on_solid"),
     ("dashed", True, False, None),
@@ -37,8 +38,6 @@ def _png(data):
     ("center", False, False, None),
 ])
 def test_line_polarity(kind, dotted, partial, flip):
-    from gongtu_v2.solvers.solid.line_style import evaluate_view_line_styles
-
     obs = np.zeros((80, 140), np.uint8)
     if dotted:
         for start in range(10, 127, 10):
@@ -49,14 +48,67 @@ def test_line_polarity(kind, dotted, partial, flip):
     report = evaluate_view_line_styles(obs, paths, frame(10, 40, 1, -1), partial_known=partial)
     assert report.solid_on_dashed_count == int(flip == "solid_on_dashed")
     assert report.dashed_on_solid_count == int(flip == "dashed_on_solid")
+    assert report.solid_on_dashed_px == (
+        report.checked_length_px if flip == "solid_on_dashed" else 0
+    )
+    assert report.dashed_on_solid_px == (
+        report.checked_length_px if flip == "dashed_on_solid" else 0
+    )
     assert report.style_mismatch_ratio == (1.0 if flip else 0.0)
     assert (report.checked_length_px == 0) is (kind == "center")
     assert bool(report.mismatched_polylines) is bool(flip)
 
 
-def test_hidden_edge_checks_only_nonoverlapping_runs():
-    from gongtu_v2.solvers.solid.line_style import evaluate_view_line_styles
+@pytest.mark.parametrize("length", [18, 20])
+def test_short_hidden_edge_detects_solid_ink(length):
+    obs = np.zeros((64, 64), np.uint8)
+    obs[30, 10:11 + length] = 255
+    paths = [(np.array([(10, 30), (10 + length, 30)]), "dashed")]
+    report = evaluate_view_line_styles(obs, paths, frame(0, 0, 1, 1))
+    assert report.dashed_on_solid_count == 1
+    assert report.dashed_on_solid_px == report.checked_length_px > 0
+    assert report.eligible_edge_count == 1
 
+
+@pytest.mark.parametrize(("length", "eligible"), [(11, 0), (12, 1)])
+def test_projected_edge_eligibility_is_distinct_from_usable_run(length, eligible):
+    obs = np.zeros((64, 64), np.uint8)
+    obs[30, 10:10 + length + 1] = 255
+    paths = [(np.array([(10, 30), (10 + length, 30)]), "dashed")]
+    report = evaluate_view_line_styles(obs, paths, frame(0, 0, 1, 1))
+    assert report.eligible_edge_count == eligible
+    assert report.checked_length_px == 0
+    assert report.dashed_on_solid_count == 0
+
+
+def test_homography_projects_onto_solid_ink():
+    obs = np.zeros((72, 80), np.uint8)
+    # (0, 0) projects to (10, 24), and (40, 0) to (50, 12).
+    cv2.line(obs, (10, 24), (50, 12), 255)
+    perspective = RenderFrame(
+        origin=(10, 24), scale_x=1, scale_y=1, frame_version="v2_homography",
+        homography=[2.25, 0, 10, 0, 1, 24, .025, 0, 1],
+    )
+    report = evaluate_view_line_styles(obs, [(np.array([(0, 0), (40, 0)]), "dashed")], perspective)
+    assert report.dashed_on_solid_count == 1
+    assert 12 <= report.dashed_on_solid_px == report.checked_length_px < 42
+
+
+@pytest.mark.parametrize("small_gap", [False, True], ids=["single-gap", "gap-with-dropped-ink"])
+def test_partial_view_does_not_confuse_omitted_solid_ink_with_dashes(small_gap):
+    obs = np.zeros((80, 140), np.uint8)
+    obs[40, 10:35] = 255
+    obs[40, 95:131] = 255
+    if small_gap:
+        obs[40, 25:28] = 0
+    paths = [(np.array([(10, 40), (130, 40)]), "solid")]
+    report = evaluate_view_line_styles(obs, paths, frame(0, 0, 1, 1), partial_known=True)
+    assert report.checked_length_px > 0
+    assert report.solid_on_dashed_count == 0
+    assert report.solid_on_dashed_px == 0
+
+
+def test_hidden_edge_checks_only_nonoverlapping_runs():
     obs = np.zeros((80, 210), np.uint8)
     obs[40, 10:90] = 255
     obs[40, 128:198] = 255

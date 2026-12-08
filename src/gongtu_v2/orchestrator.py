@@ -13,6 +13,7 @@ from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
 from gongtu_v2.adapters.lesson_builder import export_solve_lessons
 from gongtu_v2.config import AppConfig, load_config
 from gongtu_v2.contracts import RouteDecision, SolveResult, SolveStatus
+from gongtu_v2.eval.routes import EXAM_ROUTES as _EXAM_ROUTES
 from gongtu_v2.eval.scorer import output_directory, task_directory
 from gongtu_v2.llm.client import LLMCallRecord, LLMClient
 from gongtu_v2.router.classifier import classify_problem
@@ -24,16 +25,6 @@ from gongtu_v2.vision.deskew import (
 )
 from gongtu_v2.vision.preprocess import QualityError, preprocess
 from gongtu_v2.vision.view_regions import LoadedViewLayout, recognize_views
-
-
-# Ground-truth routes for the frozen final exam (MVP design, sections 4.2–4.3).
-# Consult these labels only when reporting accuracy, after all solves.
-_EXAM_ROUTES = {
-    **dict.fromkeys(("q01", "q04", "q05", "q06", "q07", "q10", "q11", "q12", "q13"),
-                    "descriptive_geometry"),
-    **dict.fromkeys(("q02", "q03", "q08", "q09", "q14", "q15", "q16", "q17", "q18"),
-                    "solid_orthographic"),
-}
 
 
 def _save_solution(
@@ -105,19 +96,25 @@ def solve_image(
 
     if deskew is not None:
         if deskew.applied:
-            for candidate in result.candidates:
-                candidate.render_frames = {view: compose_render_frame_inverse(frame, deskew.m_inv)
+            m_inv = deskew.m_inv_3x3 if deskew.rect_kind == "homography" else deskew.m_inv
+            projected = set()
+            for candidate in (*result.candidates, *result.alternative_candidates):
+                if id(candidate) in projected:
+                    continue
+                projected.add(id(candidate))
+                candidate.render_frames = {view: compose_render_frame_inverse(frame, m_inv)
                                            for view, frame in candidate.render_frames.items()}
-                candidate.steps = back_project_pixel_records(candidate.steps, deskew.m_inv)
-                candidate.traces = back_project_pixel_records(candidate.traces, deskew.m_inv)
-                candidate.metrics = back_project_pixel_records(candidate.metrics, deskew.m_inv)
-            result.validation = back_project_pixel_records(result.validation, deskew.m_inv)
+                candidate.steps = back_project_pixel_records(candidate.steps, m_inv)
+                candidate.traces = back_project_pixel_records(candidate.traces, m_inv)
+                candidate.metrics = back_project_pixel_records(candidate.metrics, m_inv)
+            result.validation = back_project_pixel_records(result.validation, m_inv)
             # The returned layout is used by benchmark grading in source pixels.
             if loaded is not None:
                 loaded = recognize_views(path, first_angle=True)
         result.validation["deskew"] = {
             "angle_deg": deskew.angle_deg, "applied": deskew.applied,
             "m_deskew": deskew.m_deskew, "m_inv": deskew.m_inv, "warnings": deskew.warnings,
+            "rect_kind": deskew.rect_kind, "m_inv_3x3": list(deskew.m_inv_3x3),
         }
     result.validation["provenance"] = provenance
     if export_html and result.candidates:

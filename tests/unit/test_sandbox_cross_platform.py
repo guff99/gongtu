@@ -8,10 +8,143 @@ from types import SimpleNamespace
 import pytest
 
 from gongtu_v2.contracts import SolveStatus
-from gongtu_v2.solvers.solid import sandbox
+from gongtu_v2.solvers.solid import sandbox, worker
 
 
 BOX = "import cadquery as cq\ndef build_model(): return cq.Workplane('XY').box(2, 3, 4)"
+MULTI_SOLID = """import cadquery as cq
+def build_model():
+    print("building two solids")
+    return cq.Workplane("XY").pushPoints([(-5, 0), (5, 0)]).box(2, 3, 4, combine=False)
+"""
+
+
+def test_sandbox_response_stage_is_optional_and_round_trips():
+    legacy = sandbox.SandboxResponse.model_validate_json('{"status":"solved"}')
+    assert legacy.failure_stage is None
+    staged = sandbox._decode_response(
+        b'{"status":"kernel_failed","failure_stage":"hlr_projection"}'
+    )
+    assert json.loads(staged.model_dump_json())["failure_stage"] == "hlr_projection"
+
+
+def test_parent_and_worker_attribute_ast_rejection():
+    request = sandbox.SandboxRequest(code="import os\ndef build_model(): pass")
+    for response in (sandbox.run_sandbox(request), worker._solve(request)):
+        assert response.status is SolveStatus.SANDBOX_REJECTED
+        assert response.model_dump(mode="json").get("failure_stage") == "draft_parse_ast"
+
+
+def test_parent_attributes_invalid_input():
+    request = sandbox.SandboxRequest(code=BOX)
+    oversized = sandbox.SandboxRequest(code=BOX, assumptions=["x" * sandbox.MAX_REQUEST_BYTES])
+    for response in (sandbox.run_sandbox(request, memory_mb=0), sandbox.run_sandbox(oversized)):
+        assert response.status is SolveStatus.INVALID_INPUT
+        assert response.model_dump(mode="json").get("failure_stage") == "input_routing"
+
+
+def test_worker_attributes_blocked_import_during_build(monkeypatch):
+    monkeypatch.setattr(worker, "ALLOWED_IMPORTS", worker.ALLOWED_IMPORTS - {"math"})
+    request = sandbox.SandboxRequest(code="def build_model():\n    import math\n    return math.pi")
+    response = worker._solve(request)
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert "Import of 'math' is not allowed" in response.reason
+    assert response.failure_stage == "draft_parse_ast"
+
+
+@pytest.mark.parametrize(("returncode", "stdout"), [
+    (37, b""),
+    (0, b"invalid JSON"),
+    (0, b"x" * (sandbox.MAX_REPLY_BYTES + 1)),
+], ids=["crash", "malformed", "oversized"])
+def test_parent_attributes_bad_worker_replies(returncode, stdout):
+    response = sandbox._worker_reply(returncode, stdout, b"worker diagnostic")
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert response.stderr == "worker diagnostic"
+    assert response.model_dump(mode="json").get("failure_stage") == "sandbox_timeout_transport"
+
+
+def test_parent_attributes_worker_timeout():
+    response = sandbox._timeout_reply(b"worker diagnostic")
+    assert response.status is SolveStatus.KERNEL_TIMEOUT
+    assert response.stderr == "worker diagnostic"
+    assert response.model_dump(mode="json").get("failure_stage") == "sandbox_timeout_transport"
+
+
+@pytest.mark.parametrize("raw_shape", [False, True], ids=["workplane-stack", "compound"])
+def test_worker_rejects_multiple_solids_before_hlr(monkeypatch, raw_shape):
+    from gongtu_v2.solvers.solid import hlr
+
+    def unexpected_projection(*args, **kwargs):
+        pytest.fail("multiple solids reached HLR")
+
+    monkeypatch.setattr(hlr, "project_shape", unexpected_projection)
+    code = MULTI_SOLID
+    if raw_shape:
+        code = code.replace("return cq.Workplane", "boxes = cq.Workplane")
+        code += "    return cq.Compound.makeCompound(boxes.vals())\n"
+    response = worker._solve(sandbox.SandboxRequest(code=code))
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert response.reason == "multi_solid_unsupported"
+    assert response.validation == {"brep_valid": False, "solid_count": 2}
+    assert response.captured_stdout == "building two solids\n"
+    assert not response.projections
+    assert response.model_dump(mode="json").get("failure_stage") == "brep_kernel"
+
+
+def test_worker_attributes_model_build_error():
+    request = sandbox.SandboxRequest(code="def build_model(): return 1 / 0")
+    response = worker._solve(request)
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert "ZeroDivisionError" in response.reason
+    assert response.model_dump(mode="json").get("failure_stage") == "brep_kernel"
+
+
+def test_worker_attributes_hlr_error(monkeypatch):
+    from gongtu_v2.solvers.solid import hlr
+
+    def fail_projection(*args, **kwargs):
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(hlr, "project_shape", fail_projection)
+    response = worker._solve(sandbox.SandboxRequest(code=BOX, views=("front",)))
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert "projection failed" in response.reason
+    assert response.model_dump(mode="json").get("failure_stage") == "hlr_projection"
+
+
+def test_worker_attributes_mesh_error(monkeypatch):
+    from gongtu_v2.viewer import mesh_export
+
+    def fail_mesh(*args, **kwargs):
+        raise RuntimeError("meshing failed")
+
+    monkeypatch.setattr(mesh_export, "mesh_from_shape", fail_mesh)
+    response = worker._solve(sandbox.SandboxRequest(code=BOX, views=("front",), include_mesh=True))
+    assert response.status is SolveStatus.KERNEL_FAILED
+    assert "meshing failed" in response.reason
+    assert response.model_dump(mode="json").get("failure_stage") == "export_postcheck"
+
+
+def test_worker_attributes_step_error_and_keeps_projections():
+    request = sandbox.SandboxRequest(code=BOX, views=("front",), export_step_path=Path("part.invalid"))
+    response = worker._solve(request)
+    assert response.status is SolveStatus.EXPORT_FAILED
+    assert set(response.projections) == {"front"} and response.validation["brep_valid"]
+    assert response.step_report is None
+    assert response.model_dump(mode="json").get("failure_stage") == "export_postcheck"
+
+
+@pytest.mark.parametrize("validation", [
+    {"unsupported": object()},
+    {"oversized": "x" * 512},
+], ids=["serialization", "oversized"])
+def test_worker_attributes_reply_encoding_failure(monkeypatch, validation):
+    monkeypatch.setattr(worker, "MAX_REPLY_BYTES", 256)
+    response = sandbox.SandboxResponse(status=SolveStatus.SOLVED, validation=validation)
+    payload = json.loads(worker._reply_bytes(response))
+    assert payload["status"] == "kernel_failed"
+    assert payload.get("failure_stage") == "sandbox_timeout_transport"
 
 
 def test_schema_and_worker_import_without_backend():

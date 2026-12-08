@@ -5,15 +5,20 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 import cv2
+import numpy as np
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from gongtu_v2.contracts import (
+    FailureStage,
+    LineKind,
     OrthoViewName,
+    RenderFrame,
     RouteDecision,
     SolveArtifacts,
     SolveCandidate,
@@ -39,6 +44,8 @@ from .verifier import (
 
 _PatchMode = Literal["full", "patch_features"]
 _BUILD_MODEL = "def build_model():\n    return apply_features(build_base_envelope())\n"
+_MAX_ALTERNATIVES = 4
+_PATCH_ENVELOPE_VIOLATED = "patch_envelope_violated"
 
 
 class SolidDraftPayload(BaseModel):
@@ -67,12 +74,87 @@ class SolidDraftPayload(BaseModel):
 
 @dataclass
 class _VerifiedAttempt:
+    attempt_id: str
     round_index: int
+    draft_number: int
     request: SandboxRequest
     response: SandboxResponse
     report: VerificationReport
     draft: SolidDraftPayload
     overlay_images: list[tuple[str, bytes]]
+
+    @property
+    def rank(self) -> tuple[bool, float, int, int]:
+        return not self.report.passed, -self.report.score, self.round_index, self.draft_number
+
+
+def _hlr_paths(projection: dict) -> Iterator[tuple[Sequence[tuple[float, float]], LineKind]]:
+    lines = projection.get("lines", ())
+    center_ids = {line.get("source_id") for line in lines if line.get("kind") == "center"}
+    center_ids.discard(None)
+    curve_ids = set()
+    for curve in projection.get("curves", ()):
+        vertices = curve["vertices"]
+        if len(vertices) < 2:
+            continue
+        source_id = curve.get("source_id")
+        if source_id is not None:
+            curve_ids.add(source_id)
+        if source_id not in center_ids and curve.get("role") != "axis":
+            yield vertices, "dashed" if curve.get("visibility") == "hidden" else "solid"
+    for line in lines:
+        kind = line.get("kind", "solid")
+        if kind != "center" and line.get("source_id") not in curve_ids:
+            yield (line["start"], line["end"]), kind
+
+
+def _projection_signature(response: SandboxResponse) -> tuple:
+    """Identify HLR geometry independently of entity order, direction and IDs."""
+    views = []
+    for view, projection in sorted(response.projections.items()):
+        segments = set()
+        for vertices, kind in _hlr_paths(projection):
+            points = ((round(x, 7), round(y, 7)) for x, y in vertices)
+            for start, end in pairwise(points):
+                segments.add((kind, *sorted((start, end))))
+        views.append((view, frozenset(segments)))
+    return tuple(views)
+
+
+def _fixed_contours_match(baseline: dict, patch: dict, frame: RenderFrame, tau: float) -> bool:
+    def mapped_paths(projection: dict) -> list[np.ndarray]:
+        return [np.array([frame.apply(*point) for point in vertices]) for vertices, _ in _hlr_paths(projection)]
+
+    baseline_paths, patch_paths = mapped_paths(baseline), mapped_paths(patch)
+    if not baseline_paths or not patch_paths:
+        return False
+    base_points, patch_points = np.concatenate(baseline_paths), np.concatenate(patch_paths)
+    base_lower, base_upper = base_points.min(axis=0), base_points.max(axis=0)
+    patch_lower, patch_upper = patch_points.min(axis=0), patch_points.max(axis=0)
+    # Bound raster allocation by the locked geometry, and reject gross overflow before drawing.
+    margin = 2 * max(float(np.max(base_upper - base_lower)), tau)
+    if np.any(patch_lower < base_lower - margin) or np.any(patch_upper > base_upper + margin):
+        return False
+    lower = np.floor(np.minimum(base_lower, patch_lower)) - 1
+    upper = np.ceil(np.maximum(base_upper, patch_upper)) + 2
+    width, height = (upper - lower).astype(int)
+
+    def contour(paths: list[np.ndarray]) -> np.ndarray:
+        raster = np.zeros((height, width), dtype=np.uint8)
+        pixels = [np.rint((path - lower) * 16).astype(np.int32) for path in paths]
+        cv2.polylines(raster, pixels, False, 1, 1, shift=4)
+        contours, _ = cv2.findContours(raster, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        outer = np.zeros_like(raster)
+        cv2.drawContours(outer, contours, -1, 1, 1)
+        return outer
+
+    target, projected = contour(baseline_paths), contour(patch_paths)
+    distances = (
+        cv2.distanceTransform(1 - projected, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[target > 0],
+        cv2.distanceTransform(1 - target, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[projected > 0],
+    )
+    return all(values.size and np.mean(values <= tau) >= .95 and np.percentile(values, 90) <= tau
+               for values in distances)
 
 
 def _locked_envelope(code: str) -> str:
@@ -158,12 +240,15 @@ def _verify_attempt(
     need_feedback: bool,
 ) -> tuple[VerificationReport, bytes | None]:
     def verify(path: Path | None) -> VerificationReport:
-        return verify_projections(
+        report = verify_projections(
             response.projections, loaded, known_views,
             partial_known_views=decision.partial_known_views,
             symmetry_axis_y0=draft.symmetry_axis_y0,
             overlay_path=path,
         )
+        if any(m.style_evidence_status == "insufficient" for m in report.per_view.values()):
+            report.passed = False
+        return report
 
     if overlay_path is None and need_feedback:
         # The verifier writes to a path, so keep temporary paths out of the result.
@@ -219,6 +304,7 @@ def solve_solid_problem(
     history: list[dict[str, Any]] = []
     artifacts = SolveArtifacts()
     best: _VerifiedAttempt | None = None
+    verified: list[_VerifiedAttempt] = []
     previous_code = ""
     feedback = ""
     last_status = SolveStatus.INVALID_INPUT
@@ -230,14 +316,15 @@ def solve_solid_problem(
         nonlocal previous_code, feedback, last_status
         record = llm_response.record
         records.append(record)
+        locked_attempt = best if locked_base else None
         patch_mode: _PatchMode = "patch_features" if locked_base else "full"
-        entry = {"round": round_index, "stage": stage, "patch_mode": patch_mode}
+        entry = {"round": round_index, "stage": stage, "patch_mode": patch_mode, "attempt_stage": None}
         history.append(entry)
         try:
             payload = llm_response.parsed_json
-            inherited = best.draft.model_dump(include={
+            inherited = locked_attempt.draft.model_dump(include={
                 "source_mode", "assumptions", "symmetry_axis_y0", "feature_summary",
-            }) if locked_base and best is not None else {}
+            }) if locked_attempt is not None else {}
             draft = SolidDraftPayload.model_validate(
                 {**inherited, **payload, "patch_mode": patch_mode} if payload is not None else None,
             )
@@ -250,7 +337,7 @@ def solve_solid_problem(
             feedback = f"Invalid solid draft JSON: {record.error or details}"
             previous_code = ""
             records[-1] = record.model_copy(update={"success": False, "error": feedback})
-            entry.update(status=last_status.value, reason=feedback)
+            entry.update(status=last_status.value, reason=feedback, attempt_stage=FailureStage.DRAFT_PARSE_AST.value)
             return None
 
         if draft.refinement_plan:
@@ -261,7 +348,7 @@ def solve_solid_problem(
         except (SyntaxError, ValueError, RecursionError) as exc:
             last_status = SolveStatus.SANDBOX_REJECTED
             feedback = f"Invalid feature patch: {exc}"
-            entry.update(status=last_status.value, reason=feedback)
+            entry.update(status=last_status.value, reason=feedback, attempt_stage=FailureStage.DRAFT_PARSE_AST.value)
             return None
         request = SandboxRequest(
             code=previous_code, source_mode=draft.source_mode, assumptions=draft.assumptions,
@@ -272,7 +359,22 @@ def solve_solid_problem(
         if response.status != SolveStatus.SOLVED:
             last_status = response.status
             feedback = _sandbox_feedback(response)
-            entry.update(status=last_status.value, reason=feedback)
+            entry.update(
+                status=last_status.value, reason=feedback,
+                attempt_stage=response.failure_stage.value if response.failure_stage is not None else None,
+            )
+            return None
+
+        if locked_attempt is not None and not all(
+            view in locked_attempt.report.render_frames and _fixed_contours_match(
+                locked_attempt.response.projections.get(view, {}), response.projections.get(view, {}),
+                locked_attempt.report.render_frames[view], metrics.tau_px,
+            )
+            for view, metrics in locked_attempt.report.per_view.items()
+        ):
+            last_status = SolveStatus.EXPORT_FAILED
+            feedback = _PATCH_ENVELOPE_VIOLATED
+            entry.update(status=last_status.value, reason=feedback, attempt_stage=FailureStage.EXPORT_POSTCHECK.value)
             return None
 
         attempt_dir = output
@@ -282,9 +384,9 @@ def solve_solid_problem(
         report, full_overlay = _verify_attempt(
             response, draft, loaded, known_views, decision, overlay_path, round_index < max_rounds,
         )
-        overlay_images = []
-        if round_index < max_rounds and not report.passed and (best is None or report.score > best.report.score):
-            overlay_images = render_view_highlight_overlays(
+        attempt = _VerifiedAttempt(stage, round_index, draft_number, request, response, report, draft, [])
+        if round_index < max_rounds and not report.passed and (best is None or attempt.rank < best.rank):
+            attempt.overlay_images = render_view_highlight_overlays(
                 loaded, response.projections, report.render_frames, report.per_view,
                 known_views, decision.partial_known_views,
                 save_dir=attempt_dir, round_index=round_index,
@@ -295,22 +397,24 @@ def solve_solid_problem(
                     for view in known_views if view in report.render_frames and view in report.per_view
                 ]
             if full_overlay is not None:
-                overlay_images.append(("Diagnostic overlay: blue missed, red extra, amber polarity flip", full_overlay))
+                attempt.overlay_images.append(("Diagnostic overlay: blue missed, red extra, amber polarity flip", full_overlay))
         artifacts.debug_overlays.extend(report.overlay_paths)
         entry.update(
             status=(SolveStatus.CANDIDATE_CONSISTENT if report.passed else SolveStatus.VERIFICATION_FAILED).value,
             score=report.score, reason=report.summary, overlay_paths=report.overlay_paths,
+            attempt_stage=None if report.passed else FailureStage.VERIFIER_POLARITY.value,
         )
-        return _VerifiedAttempt(round_index, request, response, report, draft, overlay_images)
+        verified.append(attempt)
+        return attempt
 
     system, user = build_solid_draft_prompts(decision, loaded.layout)
     with closing(_initial_drafts(client, system, user, draft_images + guide_images)) as drafts:
         for index, stage, llm_response in drafts:
             attempt = verify_draft(llm_response, stage, 0, index)
-            if attempt is not None and (best is None or attempt.report.passed or attempt.report.score > best.report.score):
+            if attempt is not None and (best is None or attempt.rank < best.rank):
                 best = attempt
-            if best is not None and best.report.passed:
-                break
+                if best.report.passed is True:
+                    break
 
     unlocked_attempt = None
     for round_index in range(1, max_rounds + 1):
@@ -323,8 +427,11 @@ def solve_solid_problem(
         ):
             locked_base = _locked_envelope(best.request.code)
         stage = f"solid_refine_{round_index}"
+        refinement_feedback = best.report.summary if best else feedback
+        if best and history[-1]["reason"] == _PATCH_ENVELOPE_VIOLATED:
+            refinement_feedback += f"\nLast locked patch rejected: {_PATCH_ENVELOPE_VIOLATED}"
         system, user = build_solid_refinement_prompts(
-            decision, best.request.code if best else previous_code, best.report.summary if best else feedback,
+            decision, best.request.code if best else previous_code, refinement_feedback,
             round_index, patch_mode="patch_features" if locked_base else "full",
             feature_summary=best.draft.feature_summary if best else "",
         )
@@ -333,7 +440,7 @@ def solve_solid_problem(
             stage=stage, tier="strong", system_prompt=system, user_text=user, images=images + guide_images,
         )
         attempt = verify_draft(llm_response, stage, round_index, locked_base=locked_base)
-        if attempt is not None and (best is None or attempt.report.passed or attempt.report.score > best.report.score):
+        if attempt is not None and (best is None or attempt.rank < best.rank):
             best = attempt
         elif locked_base:
             unlocked_attempt = best
@@ -346,6 +453,7 @@ def solve_solid_problem(
     result = SolveResult(
         status=last_status, route="solid_orthographic", reason=feedback,
         route_decision=decision, validation=validation, artifacts=artifacts,
+        failure_stage=history[-1]["attempt_stage"] if best is None else None,
     )
     if best is None:
         return result, None, records
@@ -357,25 +465,43 @@ def solve_solid_problem(
         result.status = SolveStatus.PARTIAL
     else:
         result.status = SolveStatus.VERIFICATION_FAILED
+    if not report.passed:
+        result.failure_stage = FailureStage.VERIFIER_POLARITY
     result.reason = report.summary
     result.validation.update(
         best_round=best.round_index, chamfer=report.model_dump(),
         brep=best.response.validation, step_report=None, cadquery_code=best.request.code,
+        selected_attempt_id=best.attempt_id, selected_overlay_path=next(iter(report.overlay_paths), None),
     )
 
-    projections = {
-        view: ViewProjection2D.model_validate(data) for view, data in best.response.projections.items()
-    }
     ink_views = {
         region.view for region in loaded.layout.view_regions if region.ink_status in {"present", "partial"}
     }
-    for view, frame in report.render_frames.items():
-        if view in ink_views and view in projections:
-            projections[view] = mark_context_edges(projections[view], frame, loaded.clean_binary_mask)
-    result.candidates.append(SolveCandidate(
-        projections=projections, render_frames=report.render_frames,
-        source_mode=best.request.source_mode, assumptions=best.request.assumptions,
-    ))
+
+    def make_candidate(attempt: _VerifiedAttempt, candidate_id: str) -> SolveCandidate:
+        projections = {
+            view: ViewProjection2D.model_validate(data) for view, data in attempt.response.projections.items()
+        }
+        for view, frame in attempt.report.render_frames.items():
+            if view in ink_views and view in projections:
+                projections[view] = mark_context_edges(projections[view], frame, loaded.clean_binary_mask)
+        return SolveCandidate(
+            id=candidate_id, projections=projections, render_frames=attempt.report.render_frames,
+            source_mode=attempt.request.source_mode, assumptions=attempt.request.assumptions,
+        )
+
+    result.candidates.append(make_candidate(best, "cand-1"))
+    seen = {_projection_signature(best.response)}
+    for attempt in sorted(verified, key=lambda item: item.rank):
+        if attempt is best:
+            continue
+        signature = _projection_signature(attempt.response)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        result.alternative_candidates.append(make_candidate(attempt, f"cand-{len(seen)}"))
+        if len(result.alternative_candidates) == _MAX_ALTERNATIVES:
+            break
 
     mesh = None
     if export_artifacts:
@@ -389,6 +515,7 @@ def solve_solid_problem(
         if export.status != SolveStatus.SOLVED:
             result.status = SolveStatus.EXPORT_FAILED
             result.reason = _sandbox_feedback(export)
+            result.failure_stage = export.failure_stage or FailureStage.EXPORT_POSTCHECK
         elif step_path is not None and export.step_report is not None:
             result.artifacts.step_path = str(step_path)
             result.artifacts.step_validation_path = str(step_path.with_suffix(".step.validation.json"))

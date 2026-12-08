@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import cv2
 import numpy as np
+from PIL import Image
 import pytest
 
 from gongtu_v2.eval.scorer import dataset_kind, output_directory, score_final_exam_offline
@@ -73,6 +74,89 @@ def _write_png(path, color, width=40):
 
 def _png_uri(path):
     return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def test_summary_prefers_selected_draft_overlay(local_output):
+    benchmark, evaluation = local_output / "benchmark", local_output / "eval"
+    _write_json(benchmark / "data/eval/final_exam/tasks.json", [{"id": "q16"}])
+    folder = evaluation / "q16"
+    _write_json(folder / "solution.json", {"validation": {
+        "best_round": 1, "selected_overlay_path": "draft_2/overlay_round_1.png",
+    }})
+    selected = folder / "draft_2/overlay_round_1.png"
+    selected.parent.mkdir()
+    fallback = folder / "overlay_round_1.png"
+    _write_png(selected, 70)
+    _write_png(fallback, 20)
+
+    html = build_eval_summary_html(evaluation, benchmark).read_text(encoding="utf-8")
+
+    assert _png_uri(selected) in html
+    assert _png_uri(fallback) not in html
+    assert 'href="q16/draft_2/overlay_round_1.png"' in html
+
+
+def test_blind_report_renders_pixel_diagnostics_and_candidate_warning(local_output):
+    from gongtu_v2.eval.scorer import score_blind_dataset_offline
+
+    dataset, output = local_output / "benchmark", local_output / "run"
+    task = dict(id="fixture", route="descriptive_geometry", family="fixture",
+                scan_tier="tier_b", target_views=["front"],
+                subtasks=[dict(id="draw", kind="geometry_view", target_view="front")])
+    frame = dict(origin=[0, 0], scale_x=1, scale_y=1)
+
+    def line(y, kind="solid", role="answer"):
+        return dict(start=[20, y], end=[80, y], kind=kind, role=role)
+
+    reference = dict(lines=[line(20), line(20, role="given"), line(20, "dashed", "given"), line(40), line(60)])
+    predicted = dict(lines=[line(23, "dashed"), line(45), line(90)])
+    source = dataset / task["id"]
+    _write_json(dataset / "tasks.json", {"schema_version": "blind-100-v2", "tasks": [task]})
+    _write_json(source / "ground_truth.json", {
+        **task, "render_frames": {"front": frame}, "projections": {"front": reference},
+    })
+    for name in ("problem.png", "answer.png"):
+        Image.new("RGB", (100, 110), "white").save(source / name)
+    saved = output / task["id"]
+    _write_json(saved / "solution.json", {
+        "status": "solved", "route": task["route"], "failure_stage": "verifier_polarity",
+        "candidates": [{"projections": {"front": predicted}, "render_frames": {"front": frame}}],
+        "alternative_candidates": [{"projections": {"front": reference}, "render_frames": {"front": frame}}],
+    })
+
+    report = score_blind_dataset_offline(dataset, output)
+    row = report["tasks"]["fixture"]
+    assert row["selected_grade"] == row["grade"]["score"] < row["reference_best_grade"] == 1.
+    assert row["candidate_count"] == 2 and row["candidate_spread_warning"] is True
+    item, = row["grade"]["items"]
+    assert item["polarity_mismatch_px"] == pytest.approx(60)
+    assert item["polarity_mismatch_ratio"] == pytest.approx(1 / 3)
+    assert item["p50_error_px"] == pytest.approx(5)
+    assert item["p90_error_px"] == pytest.approx(30)
+    assert item["max_error_px"] == pytest.approx(30)
+    with Image.open(saved / "overlay_scored.png") as overlay:
+        assert overlay.size == (100, 110)
+        assert overlay.getpixel((50, 45)) == (29, 89, 172)
+        assert overlay.getpixel((50, 60)) == (255, 255, 255)
+    with Image.open(saved / "diff_overlay.png") as overlay:
+        assert overlay.size == (100, 110)
+        assert overlay.getpixel((50, 20)) == (217, 119, 6)  # Amber
+        assert overlay.getpixel((50, 40)) == (22, 163, 74)  # Green
+        assert overlay.getpixel((50, 60)) == (220, 38, 38)  # Red
+        assert overlay.getpixel((50, 90)) == (37, 99, 235)  # Blue
+
+    assert report["failure_stage_counts"] == dict.fromkeys((
+        "input_routing", "registration_deskew", "draft_parse_ast", "sandbox_timeout_transport",
+        "brep_kernel", "hlr_projection", "verifier_polarity", "export_postcheck",
+    ), 0) | {"verifier_polarity": 1}
+    assert json.loads((output / "eval_report.json").read_text(encoding="utf-8"))["failure_stage_counts"] == (
+        report["failure_stage_counts"])
+    html = (output / "summary.html").read_text(encoding="utf-8")
+    assert all(label in html for label in (
+        "<meter", "verifier_polarity", "clean", "tier_a", "tier_b",
+        "selected_grade", "reference_best_grade", "candidate_spread",
+    ))
+    assert "Candidate spread warning" in html and "fixture/diff_overlay.png" in html
 
 
 def test_build_eval_summary_html(tmp_path):

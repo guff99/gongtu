@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from gongtu_v2.contracts import SolveStatus
+from gongtu_v2.contracts import FailureStage, SolveStatus
 
 from .ast_guard import validate_cadquery_code
 from .sandbox_schema import MAX_REPLY_BYTES, MAX_REQUEST_BYTES, SandboxOutput, SandboxRequest, SandboxResponse
@@ -113,7 +113,10 @@ def run_sandbox(request: SandboxRequest, *, timeout_s: float = 25, memory_mb: in
     """Validate source and apply resource limits before sending input."""
     start = time.monotonic()
     if not math.isfinite(timeout_s) or timeout_s <= 0 or type(memory_mb) is not int or not 0 < memory_mb <= 2048:
-        return SandboxResponse(status=SolveStatus.INVALID_INPUT, reason="Invalid CAD worker resource limits")
+        return SandboxResponse(
+            status=SolveStatus.INVALID_INPUT, failure_stage=FailureStage.INPUT_ROUTING,
+            reason="Invalid CAD worker resource limits",
+        )
     response = _run_worker(request, start + timeout_s, memory_mb)
     response.elapsed_s = time.monotonic() - start
     return response
@@ -122,24 +125,36 @@ def run_sandbox(request: SandboxRequest, *, timeout_s: float = 25, memory_mb: in
 def _run_worker(request: SandboxRequest, deadline: float, memory_mb: int) -> SandboxResponse:
     guard = validate_cadquery_code(request.code)
     if not guard.ok:
-        return SandboxResponse(status=SolveStatus.SANDBOX_REJECTED, reason="\n".join(guard.violations))
+        return SandboxResponse(
+            status=SolveStatus.SANDBOX_REJECTED, failure_stage=FailureStage.DRAFT_PARSE_AST,
+            reason="\n".join(guard.violations),
+        )
     if sys.platform == "win32":
         exchange = _exchange_win32
     elif os.name == "posix":
         exchange = _exchange_posix
     else:
-        return SandboxResponse(status=SolveStatus.KERNEL_FAILED, reason="Unsupported CAD sandbox platform")
+        return SandboxResponse(
+            status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT,
+            reason="Unsupported CAD sandbox platform",
+        )
 
     try:
         if request.export_step_path is not None:
             request = request.model_copy(update={"export_step_path": request.export_step_path.absolute()})
         data = request.model_dump_json().encode("utf-8")
         if len(data) > MAX_REQUEST_BYTES:
-            return SandboxResponse(status=SolveStatus.INVALID_INPUT, reason="CAD request exceeds 1 MiB")
+            return SandboxResponse(
+                status=SolveStatus.INVALID_INPUT, failure_stage=FailureStage.INPUT_ROUTING,
+                reason="CAD request exceeds 1 MiB",
+            )
         with tempfile.TemporaryDirectory(prefix="gongtu-cad-") as directory:
             return exchange(data, directory, deadline, memory_mb)
     except (OSError, KeyError, ValueError, subprocess.SubprocessError) as exc:
-        return SandboxResponse(status=SolveStatus.KERNEL_FAILED, reason=f"CAD worker failed: {exc}")
+        return SandboxResponse(
+            status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT,
+            reason=f"CAD worker failed: {exc}",
+        )
 
 
 def _send_request(pipe, data: bytes) -> None:
@@ -242,8 +257,8 @@ def _exchange_posix(data: bytes, directory: str, deadline: float, memory_mb: int
 
 def _timeout_reply(stderr: bytes) -> SandboxResponse:
     return SandboxResponse(
-        status=SolveStatus.KERNEL_TIMEOUT, reason="CAD worker exceeded its time budget",
-        stderr=stderr.decode("utf-8", errors="replace"),
+        status=SolveStatus.KERNEL_TIMEOUT, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT,
+        reason="CAD worker exceeded its time budget", stderr=stderr.decode("utf-8", errors="replace"),
     )
 
 
@@ -251,14 +266,15 @@ def _worker_reply(returncode: int, stdout: bytes, stderr: bytes) -> SandboxRespo
     diagnostic = stderr.decode("utf-8", errors="replace")
     if returncode:
         return SandboxResponse(
-            status=SolveStatus.KERNEL_FAILED, reason=f"CAD worker exited with code {returncode}",
-            stderr=diagnostic,
+            status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT,
+            reason=f"CAD worker exited with code {returncode}", stderr=diagnostic,
         )
     try:
         response = _decode_response(stdout)
     except (ValueError, RecursionError) as exc:
         return SandboxResponse(
-            status=SolveStatus.KERNEL_FAILED, reason=f"Invalid CAD worker reply: {exc}", stderr=diagnostic,
+            status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT,
+            reason=f"Invalid CAD worker reply: {exc}", stderr=diagnostic,
         )
     response.stderr = diagnostic
     return response

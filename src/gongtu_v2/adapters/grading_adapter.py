@@ -7,6 +7,7 @@ from copy import deepcopy
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import json
+from math import tau
 from pathlib import Path
 import re
 import sys
@@ -16,8 +17,7 @@ import unicodedata
 from uuid import uuid4
 
 from gongtu_v2.contracts import ProblemViewLayout, RenderFrame, SolveResult, SolveStatus, ViewProjection2D
-
-from .lesson_builder import _arc_vertices
+from gongtu_v2.vision.deskew import sample_projected_arc, sample_projected_conic
 
 
 def _format_first_angle_point_label(label: str | None, view: str | None, visibility: str) -> str | None:
@@ -30,7 +30,7 @@ def _format_first_angle_point_label(label: str | None, view: str | None, visibil
 def transform_projection_to_problem_px(
     projection: ViewProjection2D, frame: RenderFrame, *, view: str | None = None,
 ) -> dict:
-    """Serialize the scorer's pixel primitives and the originating affine frame."""
+    """Serialize the scorer's pixel primitives and their registration frame."""
     points = []
     for point in projection.points:
         x, y = frame.apply(point.x, point.y)
@@ -42,10 +42,22 @@ def transform_projection_to_problem_px(
         for line in projection.lines
     ]
     curves = []
+    denominator = frame.to_matrix_3x3()[6:]
     for curve in projection.curves:
         item = curve.model_dump(exclude={"center", "radius", "basis_u", "basis_v", "interval"},
                                 exclude_none=True)
-        item["vertices"] = [list(frame.apply(*vertex)) for vertex in curve.vertices]
+        basis_u, basis_v = curve.basis_u, curve.basis_v
+        if (basis_u is None or basis_v is None) and curve.radius is not None:
+            basis_u, basis_v = (curve.radius, 0.), (0., curve.radius)
+        if curve.type in {"circle", "arc", "ellipse"} and curve.center is not None and (
+            basis_u is not None and basis_v is not None
+        ):
+            item["vertices"] = sample_projected_conic(
+                curve.center, basis_u, basis_v, curve.interval or (0., tau),
+                frame.apply, denominator=denominator,
+            )
+        else:
+            item["vertices"] = [list(frame.apply(*vertex)) for vertex in curve.vertices]
         item["kind"] = "dashed" if curve.visibility == "hidden" else "solid"
         curves.append(item)
     return {"points": points, "lines": lines, "curves": curves,
@@ -80,9 +92,11 @@ def _transform_step_record(record, frames, view=None, coord_frame=None):
     if "coordinates" in record:
         coordinates = record["coordinates"]
         if record.get("kind") == "arc":
-            # A general affine frame maps a circular arc to an elliptic arc.
-            vertices = _arc_vertices(coordinates, record.get("angle_unit", "degree"))
-            record.update(kind="polyline", coordinates=[pixel(p) for p in vertices])
+            vertices = sample_projected_arc(
+                coordinates, record.get("angle_unit", "degree"), frame.apply,
+                denominator=frame.to_matrix_3x3()[6:],
+            )
+            record.update(kind="polyline", coordinates=vertices)
             record.pop("angle_unit", None)
         elif record.get("kind") in {"point", "text"}:
             record["coordinates"] = pixel(coordinates)

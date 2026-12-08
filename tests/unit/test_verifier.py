@@ -14,6 +14,7 @@ from gongtu_v2.contracts import (
     ViewProjection2D,
     ViewRegion,
 )
+from gongtu_v2.solvers.solid import verifier
 from gongtu_v2.solvers.solid.verifier import (
     _strip_centerlines,
     align_known_views,
@@ -147,9 +148,126 @@ def test_partial_front_passes_on_recall_with_new_edges_outside_observed_crop():
     assert partial.passed, partial.summary
     metrics = partial.per_view["front"]
     assert metrics.partial_known and metrics.passed
+    assert metrics.partial_support_mode == "open_ink_exempt"
+    assert metrics.obs_outer_closure_ratio < .85
     assert metrics.recall_coverage == 1 and metrics.recall_p90_px == 0
     assert 0 < metrics.precision_coverage < .85 and metrics.precision_p90_px > metrics.tau_px
     assert partial.score == 1
+
+
+@pytest.mark.parametrize("break_px", [0, 5])
+def test_partial_closed_envelope_rejects_extra_outer_geometry(break_px):
+    outline = {view: rectangle(0, 0, 160, 100) for view in ("front", "top")}
+    actual = {"front": frame(50, 170, 1, -1), "top": frame(50, 330, 1, -1)}
+    loaded = loaded_drawings(outline, actual)
+    loaded.clean_binary_mask[70, 120:120 + break_px] = 0
+    spurious = deepcopy(outline)
+    spurious["front"]["lines"].append(line((160, 50), (255, 50)))
+
+    clean = verify_projections(outline, loaded, list(actual), ["front"])
+    report = verify_projections(spurious, loaded, list(actual), ["front"])
+    metrics = report.per_view["front"]
+    assert clean.passed, clean.summary
+    assert metrics.outer_recall_coverage >= .95
+    assert metrics.outer_precision_coverage < .92
+    assert not report.passed and not metrics.passed
+    assert metrics.obs_outer_closure_ratio >= .85
+    assert metrics.partial_support_mode == "closed_envelope"
+    assert report.score < clean.score
+
+
+def test_partial_closed_envelope_requires_outer_recall_even_for_small_gaps():
+    outline = {view: rectangle(0, 0, 160, 100) for view in ("front", "top")}
+    actual = {"front": frame(50, 170, 1, -1), "top": frame(50, 330, 1, -1)}
+    loaded = loaded_drawings(outline, actual)
+    incomplete = deepcopy(outline)
+    incomplete["front"]["lines"] = incomplete["front"]["lines"][1:] + [
+        line((0, 0), (40, 0)), line((61, 0), (99, 0)), line((120, 0), (160, 0)),
+    ]
+
+    report = verify_projections(incomplete, loaded, list(actual), ["front"])
+    metrics = report.per_view["front"]
+    assert metrics.recall_coverage > .90 and metrics.max_missed_span_px < 24
+    assert metrics.outer_precision_coverage >= .92
+    assert .90 < metrics.outer_recall_coverage < .95
+    assert not report.passed and not metrics.passed
+
+
+@pytest.mark.parametrize(("length", "status", "passed", "score"), [
+    (11, "not_applicable", True, 1.0),
+    (12, "insufficient", False, .95),
+    (30, "checked", True, 1.0),
+])
+def test_style_evidence_gates_geometrically_aligned_views(length, status, passed, score):
+    projections = {"front": {"lines": [line((0, 0), (length, 0))]},
+                   "top": rectangle(0, 0, 80, 50)}
+    actual = {"front": frame(60, 140, 1, -1), "top": frame(60, 290, 1, -1)}
+    loaded = loaded_drawings(projections, actual)
+
+    report = verify_projections(projections, loaded, list(actual))
+    metrics = report.per_view["front"]
+    assert metrics.recall_coverage == metrics.precision_coverage == 1
+    assert report.passed is passed
+    assert report.score == pytest.approx(score)
+    assert metrics.style_evidence_status == status
+    assert (metrics.checked_length_px > 0) is (status == "checked")
+    assert metrics.solid_on_dashed_px == metrics.dashed_on_solid_px == 0
+
+
+def test_style_evidence_blocks_edges_exceeding_the_sampler_limit():
+    observed = {"front": {"lines": [line((0, 0), (12, 0))]}}
+    actual = {"front": frame(60, 140, 1, -1)}
+    loaded = loaded_drawings(observed, actual)
+    predicted = {"front": {"lines": [line((-250, 0), (250, 0))]}}
+    ink, = verifier._known_ink(predicted, loaded, ["front"], ["front"])
+
+    metrics = verifier._metrics(ink, actual["front"])
+    assert metrics.recall_coverage == 1 and metrics.checked_length_px == 0
+    assert metrics.style_evidence_status == "insufficient"
+    assert not metrics.passed
+
+
+@pytest.mark.parametrize(("kind", "mismatch"), [
+    ("solid", "solid_on_dashed_px"), ("dashed", "dashed_on_solid_px"),
+])
+def test_report_serializes_both_polarity_lengths(kind, mismatch):
+    projections = {"front": {"lines": [line((0, 0), (120, 0), kind=kind)]}}
+    loaded = loaded_drawings(projections, {"front": frame(50, 140, 1, -1)})
+    if kind == "solid":
+        for x in range(55, 170, 10):
+            loaded.clean_binary_mask[140, x:x + 5] = 0
+
+    report = verify_projections(projections, loaded, ["front"])
+    payload = report.model_dump(mode="json")["per_view"]["front"]
+    assert not report.passed
+    assert payload.get("style_evidence_status") == "checked"
+    assert payload["checked_length_px"] == payload[mismatch] > 100
+    opposite = "dashed_on_solid_px" if kind == "solid" else "solid_on_dashed_px"
+    assert payload[opposite] == 0
+
+
+def test_cropped_homography_aligns_metrics_and_source_overlay(monkeypatch):
+    actual = {"front": RenderFrame(
+        origin=(90, 140), scale_x=1, scale_y=-1,
+        homography=[2.25, .15, 90, .2, -1.9, 140, .005, .002, 1],
+    )}
+    outline = {"front": rectangle(0, 0, 100, 60)}
+    outline["front"]["lines"].append(line((15, 28), (85, 28)))
+    loaded = loaded_drawings(outline, actual)
+    # Use the source-page frame supplied by deskew, independent of affine fitting.
+    ink, = verifier._known_ink(outline, loaded, ["front"], [])
+    metrics = verifier._metrics(ink, actual["front"])
+    assert metrics.passed
+    assert metrics.recall_coverage == metrics.precision_coverage == 1
+    assert metrics.style_evidence_status == "checked" and metrics.checked_length_px > 0
+
+    outline["front"]["lines"][-1]["kind"] = "dashed"
+    written = {}
+    monkeypatch.setattr(Path, "write_bytes", lambda file, data: written.__setitem__(file, data))
+    path = render_diagnostic_overlay(loaded, outline, actual, Path("overlay.png"))
+    overlay = cv2.imdecode(np.frombuffer(written[path], dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert tuple(overlay[73, 165]) == (0, 180, 255)
+    assert tuple(overlay[140, 90]) == (96, 96, 96)
 
 
 def test_extra_printed_ink_fails_recall_even_in_partial_mode():

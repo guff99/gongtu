@@ -12,11 +12,15 @@ from pathlib import Path
 # Isolated mode ignores PYTHONPATH. Prefer this script's checkout to an editable install.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from gongtu_v2.contracts import SolveStatus
+from gongtu_v2.contracts import FailureStage, SolveStatus
 from gongtu_v2.solvers.solid.ast_guard import ALLOWED_IMPORTS, MATH_MEMBERS, SAFE_BUILTINS, validate_cadquery_code
 from gongtu_v2.solvers.solid.sandbox_schema import MAX_REPLY_BYTES, MAX_REQUEST_BYTES, SandboxRequest, SandboxResponse
 
 _STDOUT_LIMIT = 64 * 1024
+
+
+class _BlockedImportError(ImportError):
+    pass
 
 
 class _CapturedStdout(io.StringIO):
@@ -37,7 +41,7 @@ def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
     if level or name not in ALLOWED_IMPORTS or (
         fromlist and (name != "math" or any(member not in MATH_MEMBERS for member in fromlist))
     ):
-        raise ImportError(f"Import of {name!r} is not allowed")
+        raise _BlockedImportError(f"Import of {name!r} is not allowed")
     return builtins.__import__(name, globals, locals, fromlist, level)
 
 
@@ -104,43 +108,73 @@ def _export_step(shape, request, count):
 def _solve(request: SandboxRequest) -> SandboxResponse:
     guard = validate_cadquery_code(request.code)
     if not guard.ok:
-        return SandboxResponse(status=SolveStatus.SANDBOX_REJECTED, reason="\n".join(guard.violations))
+        return SandboxResponse(
+            status=SolveStatus.SANDBOX_REJECTED, failure_stage=FailureStage.DRAFT_PARSE_AST,
+            reason="\n".join(guard.violations),
+        )
 
     capture = _CapturedStdout()
+    stage = FailureStage.BREP_KERNEL
     try:
         import cadquery as cq
-
-        from gongtu_v2.solvers.solid.hlr import project_shape
 
         safe_builtins = {name: getattr(builtins, name) for name in SAFE_BUILTINS}
         safe_builtins["__import__"] = _restricted_import
         namespace = {"__builtins__": safe_builtins}
         with contextlib.redirect_stdout(capture):
-            exec(compile(request.code, "<cadquery>", "exec"), namespace)
+            try:
+                exec(compile(request.code, "<cadquery>", "exec"), namespace)
+            except (SyntaxError, ImportError):
+                stage = FailureStage.DRAFT_PARSE_AST
+                raise
             model = namespace["build_model"]()
 
-        shape = model.val() if isinstance(model, cq.Workplane) else model
-        if not isinstance(shape, cq.Shape) or shape.wrapped.IsNull():
-            raise ValueError("build_model() must return a valid CadQuery solid or Workplane")
+        items = model.vals() if isinstance(model, cq.Workplane) else [model]
+        solids = [
+            solid for item in items
+            if isinstance(item, cq.Shape) and not item.wrapped.IsNull()
+            for solid in item.Solids()
+        ]
+        count = len(solids)
+        if count > 1:
+            return SandboxResponse(
+                status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.BREP_KERNEL,
+                reason="multi_solid_unsupported", validation={"brep_valid": False, "solid_count": count},
+                captured_stdout=capture.getvalue(),
+            )
+        if count < 1:
+            raise ValueError("build_model() must return a Workplane or shape containing a solid")
+        shape = solids[0]
         if not shape.isValid():
             if request.export_step_path is not None:
                 shape = _repair_for_step(shape)
             if not shape.isValid():
                 raise ValueError("build_model() must return a valid CadQuery solid or Workplane")
-        count, volume = len(shape.Solids()), shape.Volume()
-        if count < 1 or not math.isfinite(volume) or volume <= 0:
-            raise ValueError("B-Rep must contain a solid and have positive finite volume")
+        volume = shape.Volume()
+        if not math.isfinite(volume) or volume <= 0:
+            raise ValueError("B-Rep must have positive finite volume")
 
         validation = {"brep_valid": True, "solid_count": count, "volume": volume,
                       "face_count": len(shape.Faces()), "curve_sampling_deflection": request.curve_deflection}
+        stage = FailureStage.HLR_PROJECTION
+        from gongtu_v2.solvers.solid.hlr import project_shape
+
         projections = {view: project_shape(shape, view, request.curve_deflection) for view in request.views}
         mesh = None
         if request.include_mesh:
+            stage = FailureStage.EXPORT_POSTCHECK
             from gongtu_v2.viewer.mesh_export import mesh_from_shape
 
             mesh = mesh_from_shape(shape)
     except Exception as exc:
-        return SandboxResponse(status=SolveStatus.KERNEL_FAILED, reason=_error_text(exc), captured_stdout=capture.getvalue())
+        if isinstance(exc, _BlockedImportError):
+            stage = FailureStage.DRAFT_PARSE_AST
+        elif isinstance(exc, MemoryError):
+            stage = FailureStage.SANDBOX_TIMEOUT_TRANSPORT
+        return SandboxResponse(
+            status=SolveStatus.KERNEL_FAILED, failure_stage=stage,
+            reason=_error_text(exc), captured_stdout=capture.getvalue(),
+        )
 
     result = SandboxResponse(status=SolveStatus.SOLVED, projections=projections, mesh=mesh,
                              validation=validation, captured_stdout=capture.getvalue())
@@ -149,6 +183,7 @@ def _solve(request: SandboxRequest) -> SandboxResponse:
             result.step_report = _export_step(shape, request, count)
         except Exception as exc:
             result.status = SolveStatus.EXPORT_FAILED
+            result.failure_stage = FailureStage.EXPORT_POSTCHECK
             result.reason = _error_text(exc)
     return result
 
@@ -167,9 +202,12 @@ def _reply_bytes(response: SandboxResponse) -> bytes:
         if len(data) <= MAX_REPLY_BYTES:
             return data
         reason = "CAD reply exceeds 24 MiB"
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError, MemoryError) as exc:
         reason = _error_text(exc)
-    return SandboxResponse(status=SolveStatus.KERNEL_FAILED, reason=reason).model_dump_json().encode("utf-8")
+    fallback = SandboxResponse(
+        status=SolveStatus.KERNEL_FAILED, failure_stage=FailureStage.SANDBOX_TIMEOUT_TRANSPORT, reason=reason,
+    )
+    return fallback.model_dump_json().encode("utf-8")
 
 
 def main() -> None:
@@ -179,7 +217,9 @@ def main() -> None:
         try:
             request = _read_request()
         except ValueError as exc:
-            response = SandboxResponse(status=SolveStatus.INVALID_INPUT, reason=_error_text(exc))
+            response = SandboxResponse(
+                status=SolveStatus.INVALID_INPUT, failure_stage=FailureStage.INPUT_ROUTING, reason=_error_text(exc),
+            )
         else:
             response = _solve(request)
         protocol.write(_reply_bytes(response))

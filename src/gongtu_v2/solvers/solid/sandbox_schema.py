@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from gongtu_v2.contracts import SolveStatus, SourceMode, ViewName
+from gongtu_v2.contracts import FailureStage, SolveStatus, SourceMode, ViewName
 from gongtu_v2.utils.coords import HLR_FRAMES
 
 MAX_REQUEST_BYTES = 1 << 20
@@ -35,6 +35,7 @@ class SandboxResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     status: SolveStatus
+    failure_stage: FailureStage | None = None
     projections: dict[ViewName, dict[str, Any]] = Field(default_factory=dict)
     mesh: dict[str, Any] | None = None
     step_report: dict[str, Any] | None = None

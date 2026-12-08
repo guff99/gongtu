@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from itertools import product
 from math import ceil, hypot, isfinite
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -38,8 +39,14 @@ class ViewChamferMetrics(BaseModel):
     max_extra_span_px: float = 0.0
     max_missed_span_px: float = 0.0
     style_mismatch_ratio: float = 0.0
+    checked_length_px: float = 0.0
+    solid_on_dashed_px: float = 0.0
+    dashed_on_solid_px: float = 0.0
+    style_evidence_status: Literal["checked", "insufficient", "not_applicable"] = "not_applicable"
     solid_on_dashed_count: int = 0
     dashed_on_solid_count: int = 0
+    obs_outer_closure_ratio: float = 0.0
+    partial_support_mode: Literal["closed_envelope", "open_ink_exempt"] | None = None
     outer_recall_coverage: float = 0.0
     outer_precision_coverage: float = 0.0
     outer_aligned: bool = False
@@ -63,6 +70,7 @@ _VIEWS: tuple[OrthoViewName, ...] = ("front", "top", "left")
 _MISSED_BLUE = (220, 90, 40)
 _EXTRA_RED = (40, 40, 230)
 _POLARITY_AMBER = (0, 180, 255)
+_MIN_STYLE_SPAN_PX = 12.0
 # Width, height and depth scales follow their engineering axes. The two
 # depth translations remain independent until a transfer datum is available.
 _SCALE_AXES = {"front": (0, 1), "top": (0, 2), "left": (2, 1)}
@@ -126,8 +134,7 @@ def _frame(origin, sx: float, sy: float, ratio: float, mode: str) -> RenderFrame
 
 
 def _mapped(vertices: np.ndarray, frame: RenderFrame) -> np.ndarray:
-    matrix = np.asarray(frame.to_matrix_2x3()).reshape(2, 3)
-    return vertices @ matrix[:, :2].T + matrix[:, 2]
+    return np.asarray([frame.apply(u, v) for u, v in vertices])
 
 
 def _draw(image: np.ndarray, vertices: np.ndarray, color, width: int) -> None:
@@ -384,10 +391,34 @@ def _external_contour_mask(mask: np.ndarray) -> np.ndarray:
     return outer
 
 
-def _outer_coverage(obs: np.ndarray, projected: np.ndarray, tau: float) -> tuple[float, float, bool]:
-    # Bridge isolated one- and two-pixel print breaks before tracing the outside.
-    closed = cv2.morphologyEx(obs, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    target, actual = map(_external_contour_mask, (closed, projected))
+def _observed_outer(obs: np.ndarray, tau: float, partial: bool) -> tuple[np.ndarray, float]:
+    # Seal local print breaks before tracing the exterior. Padding makes the
+    # closure test independent of whether projected geometry extends the crop.
+    radius = ceil(tau) if partial else 1
+    kernel = np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)
+    if not partial:
+        closed = cv2.morphologyEx(obs, cv2.MORPH_CLOSE, kernel)
+        return _external_contour_mask(closed), 0.0
+    padded = np.pad(obs, radius)
+    closed = cv2.morphologyEx(padded, cv2.MORPH_CLOSE, kernel)[radius:-radius, radius:-radius]
+    contours, hierarchy = cv2.findContours(closed, cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)
+    outer = np.zeros_like(obs)
+    enclosing = np.zeros_like(obs)
+    if hierarchy is None:
+        return outer, 0.0
+    for index, (_, _, child, parent) in enumerate(hierarchy[0]):
+        if parent == -1:
+            cv2.drawContours(outer, contours, index, 1, 1)
+            if child != -1:
+                cv2.drawContours(enclosing, contours, index, 1, 1)
+    # Open strokes have an external trace too, but only boundaries that enclose
+    # background count. Bridge pixels without original ink do not add support.
+    support = np.count_nonzero(enclosing & obs)
+    return outer, support / max(1, np.count_nonzero(outer))
+
+
+def _outer_coverage(target: np.ndarray, projected: np.ndarray, tau: float) -> tuple[float, float, bool]:
+    actual = _external_contour_mask(projected)
     if not np.any(target) or not np.any(actual):
         return 0.0, 0.0, False
     recall = _distance_to_ink(actual)[target > 0]
@@ -435,18 +466,39 @@ def _metrics(ink: _KnownInk, frame: RenderFrame | None, *, geometry_only: bool =
     recall_coverage, precision_coverage = (float(np.mean(d <= ink.tau)) for d in (recall, precision))
     recall_p90, precision_p90 = (float(np.percentile(d, 90)) for d in (recall, precision))
     style = LineStyleReport()
+    style_status = "not_applicable"
     flipped_paths = []
     if frame is not None and not geometry_only:
-        a, b, x, c, d, y = frame.to_matrix_2x3()
-        local_frame = frame.model_copy(update={"matrix": (a, b, x - ink.box.x, c, d, y - ink.box.y)})
+        local_frame = frame.translate(-ink.box.x, -ink.box.y)
         style = evaluate_view_line_styles(
             ink.obs, ink.paths, local_frame, partial_known=ink.partial, stroke_width_px=ink.width,
+            min_style_span_px=_MIN_STYLE_SPAN_PX,
         )
+        if style.checked_length_px > 0:
+            style_status = "checked"
+        # The sampler skips unusually long paths to bound its allocations.
+        # Such paths still count toward the verifier's minimum evidence rule.
+        elif style.eligible_edge_count or any(
+            _lengths(_mapped(vertices, frame))[-1] >= _MIN_STYLE_SPAN_PX
+            for vertices, kind in ink.paths if kind != "center"
+        ):
+            style_status = "insufficient"
         flipped_paths = [[(px + ink.box.x, py + ink.box.y) for px, py in points]
                          for points in style.mismatched_polylines]
-    outer_recall, outer_precision, outer_aligned = (
-        (0.0, 0.0, False) if geometry_only else _outer_coverage(crop.obs, projected, ink.tau)
-    )
+    outer_recall, outer_precision, outer_aligned, closure = 0.0, 0.0, False, 0.0
+    partial_support_mode = None
+    closed_envelope_ok = True
+    if not geometry_only:
+        target, closure = _observed_outer(crop.obs, ink.tau, ink.partial)
+        outer_recall, outer_precision, outer_aligned = _outer_coverage(target, projected, ink.tau)
+        if ink.partial:
+            if closure >= .85:
+                partial_support_mode = "closed_envelope"
+                if overflow:
+                    outer_precision = 0.0
+                closed_envelope_ok = outer_precision >= .92 and outer_recall >= .95
+            else:
+                partial_support_mode = "open_ink_exempt"
     return ViewChamferMetrics(
         view=ink.view, tau_px=ink.tau, partial_known=ink.partial,
         recall_coverage=recall_coverage, precision_coverage=precision_coverage,
@@ -454,12 +506,16 @@ def _metrics(ink: _KnownInk, frame: RenderFrame | None, *, geometry_only: bool =
         recall_mean_px=float(recall.mean()), precision_mean_px=float(precision.mean()),
         max_extra_span_px=extra_span, max_missed_span_px=missed_span,
         style_mismatch_ratio=style.style_mismatch_ratio,
+        checked_length_px=style.checked_length_px, style_evidence_status=style_status,
+        solid_on_dashed_px=style.solid_on_dashed_px, dashed_on_solid_px=style.dashed_on_solid_px,
         solid_on_dashed_count=style.solid_on_dashed_count,
         dashed_on_solid_count=style.dashed_on_solid_count,
+        obs_outer_closure_ratio=closure, partial_support_mode=partial_support_mode,
         outer_recall_coverage=outer_recall, outer_precision_coverage=outer_precision,
         outer_aligned=outer_aligned and not overflow,
         polarity_flipped_polylines=flipped_paths, style_feedback_notes=style.feedback_notes,
-        passed=style.style_mismatch_ratio <= .08 and max(extra_span, missed_span) <= limit
+        passed=style_status != "insufficient" and closed_envelope_ok
+        and style.style_mismatch_ratio <= .08 and max(extra_span, missed_span) <= limit
         and recall_coverage >= .85 and recall_p90 <= ink.tau and (
             ink.partial or (precision_coverage >= .85 and precision_p90 <= ink.tau)),
     )
@@ -705,8 +761,11 @@ def derive_missing_view_frames(
 
 
 def _coverage(metrics: ViewChamferMetrics) -> float:
-    coverage = (metrics.recall_coverage if metrics.partial_known
-                else min(metrics.recall_coverage, metrics.precision_coverage))
+    coverage = metrics.recall_coverage
+    if metrics.partial_support_mode == "closed_envelope":
+        coverage = min(coverage, metrics.outer_recall_coverage, metrics.outer_precision_coverage)
+    elif not metrics.partial_known:
+        coverage = min(coverage, metrics.precision_coverage)
     return coverage * (1 - metrics.style_mismatch_ratio)
 
 
@@ -777,6 +836,8 @@ def verify_projections(
     passed = bool(per_view) and not unavailable and ratio <= max_anisotropic_ratio and all(
         metrics.passed for metrics in per_view.values())
     score = sum(_coverage(metrics) for metrics in per_view.values()) / max(1, len(set(known_views)))
+    if any(metrics.style_evidence_status == "insufficient" for metrics in per_view.values()):
+        score *= .95
 
     notes = [f"Scan scale ratio {ratio:.3f}."]
     if not per_view:
@@ -795,6 +856,12 @@ def verify_projections(
             f"{metrics.outer_recall_coverage:.1%}/{metrics.outer_precision_coverage:.1%}. "
             f"Polarity mismatch {metrics.style_mismatch_ratio:.1%}."
         )
+        if metrics.style_evidence_status == "insufficient":
+            notes.append(f"{view} has eligible edges but no usable polarity evidence.")
+        if metrics.partial_support_mode == "closed_envelope" and (
+            metrics.outer_precision_coverage < .92 or metrics.outer_recall_coverage < .95
+        ):
+            notes.append(f"{view} closed envelope requires at least 92% outer precision and 95% outer recall.")
         limit = _defect_limit(metrics.tau_px)
         defects = [f"max_{kind}_span={span:.1f} px" for kind, span in (
             ("extra", metrics.max_extra_span_px), ("missed", metrics.max_missed_span_px),

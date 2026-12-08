@@ -395,6 +395,7 @@ def test_offline_batch_runs_the_pipeline_and_builds_comparison():
         assert report["passed"] == 1, item["grade"]
         assert (output / "b04/lesson.html").is_file()
         assert cv2.imread(str(output / "b04/model_overlay.png")).shape == (1100, 1200, 3)
+        assert cv2.imread(str(output / "b04/overlay_scored.png")).shape == (1100, 1200, 3)
         assert read(output / "b04/solution.json")["validation"]["provenance"]["problem_path"].endswith("problem.png")
         summary = (output / "summary.html").read_text(encoding="utf-8")
         assert "b04/problem.png" in summary and "b04/model_overlay.png" in summary and "b04/answer.png" in summary
