@@ -7,14 +7,14 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.contracts import (
+from gongtu.contracts import (
     BBox, LayoutEvidence, MiterLine45, ProblemViewLayout, RouteDecision, SolveResult,
     SolveStatus, SubtaskSpec, ViewRegion,
 )
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
-from gongtu_v2.solvers.descriptive.pipeline import build_descriptive_frames, solve_descriptive_problem
-from gongtu_v2.utils.coords import pixel_to_view, project_world_point, recover_world_point
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.llm.client import LLMCallRecord, LLMClient, LLMResponse
+from gongtu.solvers.descriptive.pipeline import build_descriptive_frames, solve_descriptive_problem
+from gongtu.utils.coords import pixel_to_view, project_world_point, recover_world_point
+from gongtu.vision.view_regions import LoadedViewLayout
 
 
 class Drawing:

@@ -1,7 +1,7 @@
 import cadquery as cq
 import pytest
 
-from gongtu_v2.viewer.step_export import Kernel
+from gongtu.viewer.step_export import Kernel
 
 
 @pytest.fixture

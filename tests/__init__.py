@@ -1,1 +1,1 @@
-"""Tests for gongtu-v2."""
+"""Tests for gongtu."""

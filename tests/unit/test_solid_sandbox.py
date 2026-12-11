@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from gongtu_v2.contracts import SolveStatus, ViewProjection2D
-from gongtu_v2.solvers.solid import SandboxRequest, run_sandbox, sandbox
-from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
-from gongtu_v2.utils.coords import HLR_FRAMES, project_world_point
+from gongtu.contracts import SolveStatus, ViewProjection2D
+from gongtu.solvers.solid import SandboxRequest, run_sandbox, sandbox
+from gongtu.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu.utils.coords import HLR_FRAMES, project_world_point
 
 WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="requires a Windows JobObject")
 BOX = '''
@@ -195,7 +195,7 @@ def test_cold_start_projects_real_brep(code):
 
 @WINDOWS
 def test_step_round_trip_and_mesh(tmp_path, monkeypatch):
-    from gongtu_v2.viewer.step_export import inspect_step
+    from gongtu.viewer.step_export import inspect_step
 
     monkeypatch.chdir(tmp_path)
     path = Path("part.step")

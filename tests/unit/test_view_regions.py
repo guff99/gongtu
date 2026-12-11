@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.vision.view_regions import recognize_views
+from gongtu.vision.view_regions import recognize_views
 
 
 def _missing_front_drawing(*, guides=True, miter=True, frame=False):

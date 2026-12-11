@@ -13,8 +13,8 @@ import numpy as np
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
-from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload
+from gongtu.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu.solvers.solid.pipeline import SolidDraftPayload
 from training.dedup_check import HeldOutIndex, heldout_directories, write_jsonl
 from training.synth_chinese_cad import TRAIN_SYNTH_SEED, VIEWS, export_row, generate, run_draft
 

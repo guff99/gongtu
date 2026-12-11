@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from gongtu_v2.contracts import SolveStatus
-from gongtu_v2.solvers.solid import sandbox, worker
+from gongtu.contracts import SolveStatus
+from gongtu.solvers.solid import sandbox, worker
 
 
 BOX = "import cadquery as cq\ndef build_model(): return cq.Workplane('XY').box(2, 3, 4)"
@@ -73,7 +73,7 @@ def test_parent_attributes_worker_timeout():
 
 @pytest.mark.parametrize("raw_shape", [False, True], ids=["workplane-stack", "compound"])
 def test_worker_rejects_multiple_solids_before_hlr(monkeypatch, raw_shape):
-    from gongtu_v2.solvers.solid import hlr
+    from gongtu.solvers.solid import hlr
 
     def unexpected_projection(*args, **kwargs):
         pytest.fail("multiple solids reached HLR")
@@ -101,7 +101,7 @@ def test_worker_attributes_model_build_error():
 
 
 def test_worker_attributes_hlr_error(monkeypatch):
-    from gongtu_v2.solvers.solid import hlr
+    from gongtu.solvers.solid import hlr
 
     def fail_projection(*args, **kwargs):
         raise RuntimeError("projection failed")
@@ -114,7 +114,7 @@ def test_worker_attributes_hlr_error(monkeypatch):
 
 
 def test_worker_attributes_mesh_error(monkeypatch):
-    from gongtu_v2.viewer import mesh_export
+    from gongtu.viewer import mesh_export
 
     def fail_mesh(*args, **kwargs):
         raise RuntimeError("meshing failed")
@@ -154,10 +154,10 @@ import runpy
 import sys
 class BlockBackend:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname in ("ctypes.wintypes", "gongtu_v2.solvers.solid.sandbox"):
+        if fullname in ("ctypes.wintypes", "gongtu.solvers.solid.sandbox"):
             raise AssertionError(fullname)
 sys.meta_path.insert(0, BlockBackend())
-from gongtu_v2.solvers.solid.sandbox_schema import SandboxRequest, SandboxOutput, SandboxResponse
+from gongtu.solvers.solid.sandbox_schema import SandboxRequest, SandboxOutput, SandboxResponse
 assert SandboxOutput is SandboxResponse
 assert SandboxRequest(code="def build_model(): pass").views == ("front", "top", "left", "iso")
 runpy.run_path(sys.argv[1])

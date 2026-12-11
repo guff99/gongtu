@@ -10,8 +10,8 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.eval.scorer import dataset_kind, output_directory, score_final_exam_offline
-from gongtu_v2.eval.summary_html import build_eval_summary_html
+from gongtu.eval.scorer import dataset_kind, output_directory, score_final_exam_offline
+from gongtu.eval.summary_html import build_eval_summary_html
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,7 +38,7 @@ def test_final_exam_scoring_writes_local_outputs(monkeypatch, local_output):
 
 
 def test_legacy_eval_and_summary_write_local_outputs(local_output):
-    from gongtu_v2.orchestrator import run_benchmark_eval
+    from gongtu.orchestrator import run_benchmark_eval
 
     _write_json(local_output / "q01/solution.json", {"status": "no_solution", "route": "unsupported"})
     report = run_benchmark_eval(ROOT, local_output, task_ids=["q01"], score_only=True)
@@ -97,7 +97,7 @@ def test_summary_prefers_selected_draft_overlay(local_output):
 
 
 def test_blind_report_renders_pixel_diagnostics_and_candidate_warning(local_output):
-    from gongtu_v2.eval.scorer import score_blind_dataset_offline
+    from gongtu.eval.scorer import score_blind_dataset_offline
 
     dataset, output = local_output / "benchmark", local_output / "run"
     task = dict(id="fixture", route="descriptive_geometry", family="fixture",
@@ -253,7 +253,7 @@ def test_eval_summary_handles_missing_run_and_reference_images(tmp_path):
 
 @pytest.mark.parametrize("explicit", [False, True])
 def test_eval_cli_and_summary_exclude_q15_only_by_default(tmp_path, explicit, capsys):
-    from gongtu_v2.cli import main
+    from gongtu.cli import main
 
     benchmark = tmp_path / "benchmark"
     _write_json(benchmark / "data/eval/final_exam/tasks.json", [

@@ -1,1 +1,1 @@
-"""Local unit tests for gongtu-v2."""
+"""Local unit tests for gongtu."""

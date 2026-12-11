@@ -11,18 +11,18 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.adapters.grading_adapter import (
+from gongtu.adapters.grading_adapter import (
     build_subtask_answers,
     evaluate_benchmark_results,
     transform_projection_to_problem_px,
 )
-from gongtu_v2.adapters.lesson_builder import (
+from gongtu.adapters.lesson_builder import (
     build_descriptive_lesson,
     build_solid_lesson,
     export_lesson_html,
     export_solve_lessons,
 )
-from gongtu_v2.contracts import (
+from gongtu.contracts import (
     BBox,
     Curve2D,
     Line2D,
@@ -35,8 +35,8 @@ from gongtu_v2.contracts import (
     ViewProjection2D,
     ViewRegion,
 )
-from gongtu_v2.solvers.solid.hlr import project_shape
-from gongtu_v2.viewer import interactive_lesson, mesh_export, step_export
+from gongtu.solvers.solid.hlr import project_shape
+from gongtu.viewer import interactive_lesson, mesh_export, step_export
 
 
 def _payload(path):
@@ -410,7 +410,7 @@ def test_registered_geometry_is_checked_by_read_only_scorer(registered_line_benc
 
 def test_eval_cli_score_only_uses_saved_result_and_exports_overlay(registered_line_benchmark, tmp_path,
                                                                   monkeypatch, capsys):
-    from gongtu_v2 import cli, config, orchestrator
+    from gongtu import cli, config, orchestrator
 
     def forbid_inference(*args, **kwargs):
         pytest.fail("Offline scoring attempted to load config or run inference")

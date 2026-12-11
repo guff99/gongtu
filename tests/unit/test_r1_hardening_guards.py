@@ -6,17 +6,17 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
-from gongtu_v2.contracts import ProblemViewLayout, RenderFrame, RouteDecision, SolveResult, SolveStatus
-from gongtu_v2.solvers.descriptive.bridge import solve_descriptive
-from gongtu_v2.solvers.descriptive.pipeline import (
+from gongtu.adapters.grading_adapter import evaluate_benchmark_results
+from gongtu.contracts import ProblemViewLayout, RenderFrame, RouteDecision, SolveResult, SolveStatus
+from gongtu.solvers.descriptive.bridge import solve_descriptive
+from gongtu.solvers.descriptive.pipeline import (
     DescriptiveExtraction, _measure_printed_scale_bar_px, _solve_panel,
 )
-from gongtu_v2.vision.anchor_snap import RawAnchor, SnappedAnchor
-from gongtu_v2.vision.deskew import compose_render_frame_inverse, deskew_drawing
-from gongtu_v2.vision.joint_adjust import joint_adjust
-from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph, extract_candidates
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.vision.anchor_snap import RawAnchor, SnappedAnchor
+from gongtu.vision.deskew import compose_render_frame_inverse, deskew_drawing
+from gongtu.vision.joint_adjust import joint_adjust
+from gongtu.vision.som_candidates import Candidate, CandidateGraph, extract_candidates
+from gongtu.vision.view_regions import LoadedViewLayout
 
 from .test_adapters import _write_benchmark_grading
 from .test_deskew import drawing

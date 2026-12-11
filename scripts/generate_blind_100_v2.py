@@ -21,9 +21,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
-from gongtu_v2.contracts import RenderFrame, SolveCandidate, SolveResult
-from gongtu_v2.eval.scorer import path_coverage, score_blind_dataset_offline
-from gongtu_v2.utils.coords import project_world_point, view_depth
+from gongtu.contracts import RenderFrame, SolveCandidate, SolveResult
+from gongtu.eval.scorer import path_coverage, score_blind_dataset_offline
+from gongtu.utils.coords import project_world_point, view_depth
 
 if __package__:
     from . import generate_blind_18 as drawing

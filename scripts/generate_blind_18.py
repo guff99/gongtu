@@ -17,9 +17,9 @@ from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
 from OCP.gp import gp_Ax2, gp_Dir, gp_Lin, gp_Pnt
 from PIL import Image, ImageDraw, ImageFont
 
-from gongtu_v2.contracts import RenderFrame
-from gongtu_v2.solvers.solid.hlr import project_shape
-from gongtu_v2.utils.coords import HLR_FRAMES, project_world_point, view_depth
+from gongtu.contracts import RenderFrame
+from gongtu.solvers.solid.hlr import project_shape
+from gongtu.utils.coords import HLR_FRAMES, project_world_point, view_depth
 
 
 ROOT = Path(__file__).resolve().parents[1]

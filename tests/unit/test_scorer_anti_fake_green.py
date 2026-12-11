@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
-from gongtu_v2.contracts import RenderFrame, SolveCandidate, SolveResult
+from gongtu.adapters.grading_adapter import evaluate_benchmark_results
+from gongtu.contracts import RenderFrame, SolveCandidate, SolveResult
 from tests.unit.test_adapters import registered_line_benchmark  # noqa: F401
 
 
@@ -49,7 +49,7 @@ def blind(tmp_path):
     "mirror_x", "mirror_y", "translate", "missing_frame", "singular_frame", "reused_source_id",
 ])
 def test_blind_scorer_rejects_mutations(blind, mutation):
-    from gongtu_v2.eval.scorer import score_blind_dataset_offline
+    from gongtu.eval.scorer import score_blind_dataset_offline
 
     dataset, output, result = blind
     candidate = result["candidates"][0]
@@ -142,19 +142,19 @@ import sys
 
 @atexit.register
 def verify():
-    forbidden = {"gongtu_v2.config", "gongtu_v2.orchestrator"}
+    forbidden = {"gongtu.config", "gongtu.orchestrator"}
     assert not (forbidden & sys.modules.keys())
-    assert not any(k == "gongtu_v2.llm" or k.startswith("gongtu_v2.llm.") for k in sys.modules)
+    assert not any(k == "gongtu.llm" or k.startswith("gongtu.llm.") for k in sys.modules)
     try:
-        import gongtu_v2.llm
+        import gongtu.llm
     except RuntimeError as error:
-        assert str(error) == "Offline --score-only mode forbids importing gongtu_v2.llm"
+        assert str(error) == "Offline --score-only mode forbids importing gongtu.llm"
         Path(sys.argv[-1]).with_name("guard_verified").touch()
     else:
         raise AssertionError("LLM import was allowed")
 """, encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, "-m", "gongtu_v2.cli", "eval", "--benchmark-root", str(dataset),
+        [sys.executable, "-m", "gongtu.cli", "eval", "--benchmark-root", str(dataset),
          "--score-only", "--out", str(output)], env={**os.environ, "PYTHONPATH": str(tmp_path)},
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
@@ -166,8 +166,8 @@ def verify():
 
 @pytest.mark.parametrize("level", ["off", "False", " none "])
 def test_independent_llm_endpoints_and_vllm_options(monkeypatch, level):
-    from gongtu_v2.config import load_config
-    from gongtu_v2.llm.client import LLMClient
+    from gongtu.config import load_config
+    from gongtu.llm.client import LLMClient
 
     seen = {}
 
@@ -205,10 +205,10 @@ def test_independent_llm_endpoints_and_vllm_options(monkeypatch, level):
 
 
 def test_runner_and_ablation_score_saved_artifacts(blind, monkeypatch):
-    from gongtu_v2.config import AppConfig
-    from gongtu_v2.eval.ablation import aggregate_ablation
-    from gongtu_v2.eval.runner import run_evaluation
-    from gongtu_v2 import orchestrator
+    from gongtu.config import AppConfig
+    from gongtu.eval.ablation import aggregate_ablation
+    from gongtu.eval.runner import run_evaluation
+    from gongtu import orchestrator
 
     dataset, output, result = blind
 
@@ -239,7 +239,7 @@ def test_runner_and_ablation_score_saved_artifacts(blind, monkeypatch):
 def test_blind100_is_stratified_and_scores_all_ground_truth(tmp_path, count, route1, route2, degraded):
     from collections import Counter
 
-    from gongtu_v2.eval.scorer import score_blind_dataset_offline
+    from gongtu.eval.scorer import score_blind_dataset_offline
     from scripts.generate_blind_100 import generate
 
     dataset, output = tmp_path / "dataset", tmp_path / "scores"
@@ -283,7 +283,7 @@ def test_blind100_is_stratified_and_scores_all_ground_truth(tmp_path, count, rou
 
 
 def test_blind18_without_scan_metadata_is_reported_as_clean(tmp_path):
-    from gongtu_v2.eval.scorer import score_blind_dataset_offline
+    from gongtu.eval.scorer import score_blind_dataset_offline
     from tests.unit.test_blind_18 import DATA, reference_result
 
     _, _, result = reference_result("b10")
@@ -299,7 +299,7 @@ def test_dashed_overlay_draws_a_segment_with_a_subpixel_tail():
     proc = subprocess.run(
         [sys.executable, "-c", """
 from PIL import Image, ImageDraw
-from gongtu_v2.eval.scorer import _draw_dashes
+from gongtu.eval.scorer import _draw_dashes
 image = Image.new("L", (40, 10), 255)
 _draw_dashes(ImageDraw.Draw(image), [(2., 4.), (34.000000001, 4.)], color=0)
 assert image.getpixel((8, 4)) == 0
@@ -317,7 +317,7 @@ assert image.getpixel((14, 4)) == 255
     ("blind_100_v2", {"distance_mm": ["10.00 mm"]}, {}, False),
 ])
 def test_grading_profile_controls_distance_and_scale(profile, terms, metrics, passed):
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     task = dict(id="b07", subtasks=[dict(id="b07-2", kind="text", fill_slot="distance_mm")])
     truth = dict(route="descriptive_geometry", text_blanks={"distance_mm": ["10"]})
@@ -334,7 +334,7 @@ def test_grading_profile_controls_distance_and_scale(profile, terms, metrics, pa
     ([1, 0, 20, 0, -1, 175, 0, 0, 1e-8], False),
 ])
 def test_homography_is_checked_on_the_source_bounds(homography, accepted):
-    from gongtu_v2.eval.scorer import grade_result, valid_frame
+    from gongtu.eval.scorer import grade_result, valid_frame
 
     frame = dict(origin=[20, 175], scale_x=1, scale_y=-1, homography=homography)
     assert valid_frame(frame, (0, 0, 100, 100)) is accepted
@@ -359,7 +359,7 @@ def test_homography_is_checked_on_the_source_bounds(homography, accepted):
 
 
 def test_analytic_curve_replaces_matching_hlr_chords_only():
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     data = dict(curves=[dict(type="arc", center=[0, 0], radius=100,
                              interval=[0, 1.5707963267948966],
@@ -377,8 +377,8 @@ def test_analytic_curve_replaces_matching_hlr_chords_only():
 
 
 def test_large_circle_refines_past_the_shared_sampler_limit():
-    from gongtu_v2.contracts import ViewProjection2D
-    from gongtu_v2.eval.scorer import _register
+    from gongtu.contracts import ViewProjection2D
+    from gongtu.eval.scorer import _register
 
     radius = 1_000_000.
     frame = RenderFrame(origin=(0, 0), scale_x=1, scale_y=-1)
@@ -396,7 +396,7 @@ def test_large_circle_refines_past_the_shared_sampler_limit():
     ("alternative_fabricates", False),
 ])
 def test_scale_refusal_checks_all_candidates_and_leaves_symbolic_inputs(case, passed):
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     task = dict(id="inverse", expected_status="blocked_scale", subtasks=[
         dict(id="refuse", kind="scale_refusal", expected_status="blocked_scale", requires_scale=True),
@@ -426,7 +426,7 @@ def test_scale_refusal_checks_all_candidates_and_leaves_symbolic_inputs(case, pa
 
 @pytest.mark.parametrize("mutation", ["exact", "wrong_visibility", "missing_trace", "wrong_trace"])
 def test_v2_grades_construction_trace_and_visibility_transition(mutation):
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     step = dict(entities=[dict(view="top", kind="line", role="construction",
                                coordinates=[[10, 20], [95, 20]])])
@@ -456,7 +456,7 @@ def test_v2_grades_construction_trace_and_visibility_transition(mutation):
 
 
 def test_construction_trace_accepts_reference_paper_coordinates():
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     task = dict(id="trace", subtasks=[dict(id="trace", kind="construction_trace")])
     truth = dict(route="descriptive_geometry",
@@ -469,7 +469,7 @@ def test_construction_trace_accepts_reference_paper_coordinates():
 
 @pytest.mark.parametrize("primary_count", [1, 2])
 def test_candidate_diagnostics_distinguish_selection_from_reference_best(primary_count):
-    from gongtu_v2.eval.scorer import grade_result
+    from gongtu.eval.scorer import grade_result
 
     answers = {str(i): ["correct"] for i in range(20)}
     task = dict(id="candidate_pool", subtasks=[
@@ -528,10 +528,10 @@ def test_v2_score_only_reports_scan_tiers_and_refusal_rates(tmp_path):
     write_json(dataset / "tasks.json", {"schema_version": "blind-100-v2", "tasks": tasks})
     proc = subprocess.run([sys.executable, "-c", """
 import sys
-from gongtu_v2.cli import main
+from gongtu.cli import main
 
 assert main(sys.argv[1:]) == 0
-assert not any(name == "gongtu_v2.llm" or name.startswith("gongtu_v2.llm.") for name in sys.modules)
+assert not any(name == "gongtu.llm" or name.startswith("gongtu.llm.") for name in sys.modules)
 """, "eval", "--benchmark-root", str(dataset), "--score-only", "--out", str(output)],
         capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr

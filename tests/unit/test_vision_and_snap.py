@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from gongtu_v2.contracts import BBox, MiterLine45, ProblemViewLayout, ViewRegion
-from gongtu_v2.vision import (
+from gongtu.contracts import BBox, MiterLine45, ProblemViewLayout, ViewRegion
+from gongtu.vision import (
     RawAnchor,
     SnappedAnchor,
     adjust_orthographic_anchors,
@@ -16,8 +16,8 @@ from gongtu_v2.vision import (
     recognize_views,
     snap_anchor,
 )
-from gongtu_v2.vision.preprocess import QualityError, apply_grid, preprocess
-from gongtu_v2.vision.view_regions import _detect_miter_lines_45
+from gongtu.vision.preprocess import QualityError, apply_grid, preprocess
+from gongtu.vision.view_regions import _detect_miter_lines_45
 
 
 def png_bytes(gray):

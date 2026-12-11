@@ -7,19 +7,19 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.config import AppConfig
-from gongtu_v2.contracts import BBox, RenderFrame, RouteDecision, SolveStatus
-from gongtu_v2.llm.client import LLMCallRecord, LLMResponse
-from gongtu_v2.router.classifier import classify_problem
-from gongtu_v2.solvers.solid import pipeline
-from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
-from gongtu_v2.solvers.solid.line_style import evaluate_view_line_styles
-from gongtu_v2.solvers.solid.verifier import (
+from gongtu.config import AppConfig
+from gongtu.contracts import BBox, RenderFrame, RouteDecision, SolveStatus
+from gongtu.llm.client import LLMCallRecord, LLMResponse
+from gongtu.router.classifier import classify_problem
+from gongtu.solvers.solid import pipeline
+from gongtu.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu.solvers.solid.line_style import evaluate_view_line_styles
+from gongtu.solvers.solid.verifier import (
     render_diagnostic_overlay,
     render_view_highlight_overlays,
     verify_projections,
 )
-from gongtu_v2.vision.view_regions import recognize_views
+from gongtu.vision.view_regions import recognize_views
 from tests.unit.test_solid_pipeline import BOX, SHALLOW_BOX, WRONG_CYLINDER, _box_problem, _client
 from tests.unit.test_verifier import frame, line, loaded_drawings, rectangle
 
@@ -293,7 +293,7 @@ def test_best_of_n_uses_concurrent_drafts_and_selects_valid_best(monkeypatch, ea
 
 
 def test_guide_overlay_uses_cyan_and_warns_only_where_partial_ink_is_missing():
-    from gongtu_v2.vision.guide_overlay import render_guide_overlay
+    from gongtu.vision.guide_overlay import render_guide_overlay
 
     front = [(40, 50), (95, 50), (95, 85), (160, 85), (160, 140), (40, 140), (40, 50)]
     actual = {"front": frame(0, 0, 1, 1), "top": frame(0, 0, 1, 1)}

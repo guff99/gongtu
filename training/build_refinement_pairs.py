@@ -12,11 +12,11 @@ import numpy as np
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gongtu_v2.contracts import ProblemViewLayout, RouteDecision, SolveStatus
-from gongtu_v2.llm.prompts import build_solid_refinement_prompts
-from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload
-from gongtu_v2.solvers.solid.sandbox import SandboxRequest, run_sandbox
-from gongtu_v2.solvers.solid.verifier import render_view_highlight_overlays, verify_projections
+from gongtu.contracts import ProblemViewLayout, RouteDecision, SolveStatus
+from gongtu.llm.prompts import build_solid_refinement_prompts
+from gongtu.solvers.solid.pipeline import SolidDraftPayload
+from gongtu.solvers.solid.sandbox import SandboxRequest, run_sandbox
+from gongtu.solvers.solid.verifier import render_view_highlight_overlays, verify_projections
 from training.dedup_check import artifact_path, artifact_ref, read_jsonl, write_jsonl
 from training.synth_chinese_cad import VIEWS, image_turn, loaded_problem
 

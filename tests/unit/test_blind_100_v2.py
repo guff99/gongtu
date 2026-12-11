@@ -14,8 +14,8 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from gongtu_v2.contracts import SolveResult
-from gongtu_v2.eval.scorer import grade_result, score_blind_dataset_offline
+from gongtu.contracts import SolveResult
+from gongtu.eval.scorer import grade_result, score_blind_dataset_offline
 
 
 ROOT = Path(__file__).resolve().parents[2]

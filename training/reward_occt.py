@@ -19,8 +19,8 @@ from scipy.spatial import cKDTree
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gongtu_v2.contracts import SolveStatus
-from gongtu_v2.solvers.solid.sandbox import SandboxRequest, run_sandbox
+from gongtu.contracts import SolveStatus
+from gongtu.solvers.solid.sandbox import SandboxRequest, run_sandbox
 from training.synth_chinese_cad import VIEWS, projection_paths
 
 GRID = 48

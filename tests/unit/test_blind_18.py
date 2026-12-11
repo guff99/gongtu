@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.contracts import Line2D, RenderFrame, SolveCandidate, SolveResult, SubtaskSpec, ViewProjection2D
+from gongtu.contracts import Line2D, RenderFrame, SolveCandidate, SolveResult, SubtaskSpec, ViewProjection2D
 from scripts.eval_blind_18 import grade_result, score_saved_outputs
 
 
@@ -143,8 +143,8 @@ def test_score_only_cli_reads_saved_result_without_llm(tmp_path, selection):
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
     )
     assert process.returncode == 0, process.stderr[-4000:]
-    assert "gongtu_v2.llm.client" not in process.stderr
-    assert "gongtu_v2.config" not in process.stderr
+    assert "gongtu.llm.client" not in process.stderr
+    assert "gongtu.config" not in process.stderr
     report = read(tmp_path / "eval_report.json")
     task_ids = selection.split(",")
     assert set(report["tasks"]) == set(task_ids)
@@ -349,7 +349,7 @@ def test_offline_dry_run_and_selection():
 
 
 def test_known_tube_views_and_empty_front_are_localized():
-    from gongtu_v2.vision.view_regions import recognize_views
+    from gongtu.vision.view_regions import recognize_views
 
     layout = recognize_views(DATA / "b14/problem.png", first_angle=True).layout
     assert {region.view: region.ink_status for region in layout.view_regions} == {
@@ -358,8 +358,8 @@ def test_known_tube_views_and_empty_front_are_localized():
 
 
 def test_offline_batch_runs_the_pipeline_and_builds_comparison():
-    from gongtu_v2.config import AppConfig
-    from gongtu_v2.llm.client import LLMCallRecord, LLMResponse
+    from gongtu.config import AppConfig
+    from gongtu.llm.client import LLMCallRecord, LLMResponse
     from scripts.eval_blind_18 import run_evaluation, selected_tasks
 
     task, = selected_tasks("b04")
@@ -435,7 +435,7 @@ def test_partial_view_accepts_registered_strokes_inside_tolerance():
 
 
 def test_equal_length_inputs_can_run_through_the_local_kernel():
-    from gongtu_v2.solvers.descriptive.bridge import solve_descriptive
+    from gongtu.solvers.descriptive.bridge import solve_descriptive
 
     truth = read(DATA / "b05/ground_truth.json")
     a, b, c, d = (truth["world_points"][name] for name in "ABCD")

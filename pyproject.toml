@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gongtu-v2"
+name = "gongtu"
 version = "0.1.0"
 description = "First-angle engineering drawing tools"
 readme = "README.md"
@@ -23,14 +23,14 @@ dependencies = [
 dev = ["pytest"]
 
 [project.scripts]
-gongtu = "gongtu_v2.cli:main"
+gongtu = "gongtu.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 packages = {find = {where = ["src"]}}
 
 [tool.setuptools.package-data]
-"gongtu_v2.viewer" = ["assets/*", "VENDOR_NOTICE.md"]
+"gongtu.viewer" = ["assets/*", "VENDOR_NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

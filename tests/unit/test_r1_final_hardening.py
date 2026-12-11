@@ -8,18 +8,18 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from gongtu_v2.contracts import (
+from gongtu.contracts import (
     BBox, LayoutEvidence, ProblemViewLayout, RouteDecision, SolveCandidate, SolveStatus, ViewRegion,
 )
-from gongtu_v2.eval.scorer import catalog_tasks, grade_candidate
-from gongtu_v2.llm.client import LLMCallRecord, LLMResponse
-from gongtu_v2.solvers.descriptive import pipeline
-from gongtu_v2.solvers.descriptive.pipeline import build_descriptive_frames, solve_descriptive_problem
-from gongtu_v2.utils.coords import project_world_point
-from gongtu_v2.vision.anchor_snap import RawAnchor, SnappedAnchor, snap_anchor
-from gongtu_v2.vision.deskew import back_project_point, compose_render_frame_inverse, deskew_drawing
-from gongtu_v2.vision.som_candidates import extract_candidates
-from gongtu_v2.vision.view_regions import LoadedViewLayout, _detect_miter_lines_45, recognize_views, separations
+from gongtu.eval.scorer import catalog_tasks, grade_candidate
+from gongtu.llm.client import LLMCallRecord, LLMResponse
+from gongtu.solvers.descriptive import pipeline
+from gongtu.solvers.descriptive.pipeline import build_descriptive_frames, solve_descriptive_problem
+from gongtu.utils.coords import project_world_point
+from gongtu.vision.anchor_snap import RawAnchor, SnappedAnchor, snap_anchor
+from gongtu.vision.deskew import back_project_point, compose_render_frame_inverse, deskew_drawing
+from gongtu.vision.som_candidates import extract_candidates
+from gongtu.vision.view_regions import LoadedViewLayout, _detect_miter_lines_45, recognize_views, separations
 
 from .test_descriptive_pipeline import Drawing, xyz
 from .test_r1_hardening_guards import bar, page

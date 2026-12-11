@@ -1,4 +1,4 @@
-# gongtu-v2
+# gongtu
 
 Python tools for first-angle engineering drawings. The M0 milestone defines
 the coordinate convention, solution data contracts, and local environment check.
@@ -23,7 +23,7 @@ For workflows that call an OpenAI-compatible endpoint, copy `.env.example` to
 the corresponding `.env` entries. The environment check runs without credentials.
 
 The world axes are +X right, +Y back, and +Z up. Engineering view coordinates
-increase to the right and up. See [coords.py](src/gongtu_v2/utils/coords.py)
+increase to the right and up. See [coords.py](src/gongtu/utils/coords.py)
 for the projection, depth, and pixel transforms.
 
 ## Blind-100

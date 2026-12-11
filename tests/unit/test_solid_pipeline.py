@@ -7,14 +7,14 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.config import AppConfig
-from gongtu_v2.contracts import BBox, FailureStage, ProblemViewLayout, RouteDecision, SolveStatus, ViewRegion
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
-from gongtu_v2.solvers.solid import pipeline
-from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload, solve_solid_problem
-from gongtu_v2.solvers.solid.sandbox_schema import SandboxResponse
-from gongtu_v2.solvers.solid.verifier import verify_projections
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.config import AppConfig
+from gongtu.contracts import BBox, FailureStage, ProblemViewLayout, RouteDecision, SolveStatus, ViewRegion
+from gongtu.llm.client import LLMCallRecord, LLMClient, LLMResponse
+from gongtu.solvers.solid import pipeline
+from gongtu.solvers.solid.pipeline import SolidDraftPayload, solve_solid_problem
+from gongtu.solvers.solid.sandbox_schema import SandboxResponse
+from gongtu.solvers.solid.verifier import verify_projections
+from gongtu.vision.view_regions import LoadedViewLayout
 
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="requires a Windows JobObject")

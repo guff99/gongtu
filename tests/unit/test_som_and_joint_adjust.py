@@ -6,17 +6,17 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.contracts import (
+from gongtu.contracts import (
     BBox, LayoutEvidence, MiterLine45, ProblemViewLayout, RouteDecision, SolveCandidate,
     SolveResult, SubtaskSpec, ViewRegion,
 )
-from gongtu_v2.solvers.descriptive.bridge import solve_descriptive
-from gongtu_v2.vision.anchor_snap import RawAnchor, snap_anchor
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.solvers.descriptive.bridge import solve_descriptive
+from gongtu.vision.anchor_snap import RawAnchor, snap_anchor
+from gongtu.vision.view_regions import LoadedViewLayout
 
 
 def test_dashed_chain_guides_and_digit_badges_preserve_printed_ink():
-    from gongtu_v2.vision.som_candidates import extract_candidates, render_som_image
+    from gongtu.vision.som_candidates import extract_candidates, render_som_image
 
     mask = np.zeros((180, 240), dtype=np.uint8)
     for start in (20, 46, 72, 98):
@@ -40,8 +40,8 @@ def test_dashed_chain_guides_and_digit_badges_preserve_printed_ink():
 
 
 def test_bowtie_uses_ink_to_recover_loop():
-    from gongtu_v2.vision.joint_adjust import reorder_polygon_by_ink
-    from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph
+    from gongtu.vision.joint_adjust import reorder_polygon_by_ink
+    from gongtu.vision.som_candidates import Candidate, CandidateGraph
 
     candidates = [Candidate(str(i), "front", point, "intersection") for i, point in enumerate(
         [(0., 0.), (10., 0.), (0., 10.), (10., 10.)], 1)]
@@ -54,8 +54,8 @@ def test_bowtie_uses_ink_to_recover_loop():
 
 @pytest.mark.parametrize("with_miter", [True, False])
 def test_joint_beam_rejects_distractor_and_zeroes_overlapping_constraints(with_miter):
-    from gongtu_v2.vision.joint_adjust import joint_adjust
-    from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph
+    from gongtu.vision.joint_adjust import joint_adjust
+    from gongtu.vision.som_candidates import Candidate, CandidateGraph
 
     miter = MiterLine45(x_oz=200, y_ox=150, slope=1, p1=(200, 150), p2=(220, 170)) if with_miter else None
     offset = 30 if with_miter else 73
@@ -102,8 +102,8 @@ def test_q01_classification_fills_requested_slot_name():
 
 
 def test_q10_partitions_coplanar_contour_before_requiring_two_views():
-    from gongtu_v2.solvers.descriptive.pipeline import DescriptiveExtraction, _solve_panel
-    from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph
+    from gongtu.solvers.descriptive.pipeline import DescriptiveExtraction, _solve_panel
+    from gongtu.vision.som_candidates import Candidate, CandidateGraph
 
     miter = MiterLine45(x_oz=120, y_ox=140, slope=1, p1=(120, 140), p2=(150, 170))
     layout = ProblemViewLayout(image="sheet", width=260, height=250,
@@ -156,13 +156,13 @@ def test_b01_near_frontal_plane_and_edge_use_pixel_snap_tolerance():
 
 
 def test_pixel_tolerance_preserves_inclination_of_narrow_plane():
-    from gongtu_v2.solvers.descriptive.polyhedra import classify_plane
+    from gongtu.solvers.descriptive.polyhedra import classify_plane
 
     assert classify_plane([(0, 0, 0), (.2, .8, 0), (0, 0, 15)], coordinate_tolerance=1) == "铅垂面"
 
 
 def test_q01_legacy_chinese_answers_match_exam_slots_by_entity():
-    from gongtu_v2.adapters.grading_adapter import build_subtask_answers
+    from gongtu.adapters.grading_adapter import build_subtask_answers
 
     candidate = SolveCandidate(text_answers={"平面CBA为______面": ["水平面"], "CS为______线": ["正平线"]})
     result = SolveResult(status="solved", route="descriptive_geometry", candidates=[candidate])
@@ -175,7 +175,7 @@ def test_q01_legacy_chinese_answers_match_exam_slots_by_entity():
 
 @pytest.mark.parametrize("exam_directory", [False, True])
 def test_q01_final_exam_uses_catalog_metadata_for_opaque_reference_slot(exam_directory):
-    from gongtu_v2.adapters.grading_adapter import evaluate_benchmark_results
+    from gongtu.adapters.grading_adapter import evaluate_benchmark_results
 
     benchmark = Path(__file__).resolve().parents[2]
     if exam_directory:
@@ -196,7 +196,7 @@ def test_q01_final_exam_uses_catalog_metadata_for_opaque_reference_slot(exam_dir
     ({"b01-plane_SAB": ["正平面"], "plane_SAB": ["一般位置平面"]}, "fail"),
 ])
 def test_b01_blind_text_lookup_preserves_strict_grading(answers, expected):
-    from gongtu_v2.eval.scorer import grade_candidate
+    from gongtu.eval.scorer import grade_candidate
 
     slot = {"id": "b01-plane_SAB", "kind": "text", "fill_slot": "plane_SAB", "description": "平面 SAB"}
     truth = {"route": "descriptive_geometry", "text_blanks": {"plane_SAB": ["正平面"]}}
@@ -205,7 +205,7 @@ def test_b01_blind_text_lookup_preserves_strict_grading(answers, expected):
 
 
 def _snapped(label, view, xy, *, object_id=None, radius=None, raw=None, kind="intersection"):
-    from gongtu_v2.vision.anchor_snap import SnappedAnchor
+    from gongtu.vision.anchor_snap import SnappedAnchor
 
     return SnappedAnchor(id=f"{label}-{view}", label=label, view=view, raw_px=raw or xy, snapped_px=xy,
                          snap_delta_px=float(np.linalg.norm(np.subtract(xy, raw or xy))),
@@ -214,8 +214,8 @@ def _snapped(label, view, xy, *, object_id=None, radius=None, raw=None, kind="in
 
 
 def _observed_payload(operation, constraints, anchors, mask=None, *, decision=None, **options):
-    from gongtu_v2.solvers.descriptive.pipeline import DescriptiveExtraction, _assemble_payload
-    from gongtu_v2.utils.coords import make_standard_frame
+    from gongtu.solvers.descriptive.pipeline import DescriptiveExtraction, _assemble_payload
+    from gongtu.utils.coords import make_standard_frame
 
     extraction = DescriptiveExtraction(
         operation=operation, constraints=constraints,
@@ -357,9 +357,9 @@ def test_unhinted_large_circle_center_uses_a_wider_neighborhood():
 
 
 def test_b06_retries_missing_named_plane_anchor_and_solves():
-    from gongtu_v2.contracts import RouteDecision
-    from gongtu_v2.llm.client import LLMCallRecord, LLMResponse
-    from gongtu_v2.solvers.descriptive.pipeline import solve_descriptive_problem
+    from gongtu.contracts import RouteDecision
+    from gongtu.llm.client import LLMCallRecord, LLMResponse
+    from gongtu.solvers.descriptive.pipeline import solve_descriptive_problem
 
     mask = np.zeros((240, 260), dtype=np.uint8)
     anchors = []
@@ -393,7 +393,7 @@ def test_b06_retries_missing_named_plane_anchor_and_solves():
 
 
 def test_q12_explicitly_missing_projection_cannot_be_an_observation():
-    from gongtu_v2.solvers.descriptive.pipeline import DescriptiveExtraction
+    from gongtu.solvers.descriptive.pipeline import DescriptiveExtraction
 
     with pytest.raises(ValueError, match="Unprinted target projection"):
         DescriptiveExtraction.model_validate({
@@ -445,8 +445,8 @@ def test_b09_upright_cone_switches_branches_at_silhouette():
 
 @pytest.mark.parametrize("name, center, radius", [("b08", (366, 760), 159), ("b09", (375, 749), 170)])
 def test_blind_cone_circle_survives_centerline_crossings(name, center, radius):
-    from gongtu_v2.vision.som_candidates import extract_candidates
-    from gongtu_v2.vision.view_regions import recognize_views
+    from gongtu.vision.som_candidates import extract_candidates
+    from gongtu.vision.view_regions import recognize_views
 
     source = Path(__file__).resolve().parents[2] / "data" / "eval" / "blind_18" / name / "problem.png"
     loaded = recognize_views(source)
@@ -458,8 +458,8 @@ def test_blind_cone_circle_survives_centerline_crossings(name, center, radius):
 
 
 def test_coplanar_face_and_horizontal_prior_preserve_in_plane_extent():
-    from gongtu_v2.vision.joint_adjust import joint_adjust
-    from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph
+    from gongtu.vision.joint_adjust import joint_adjust
+    from gongtu.vision.som_candidates import Candidate, CandidateGraph
 
     anchors, candidates = [], []
     for label, (x, depth, height) in zip("ABCD", [(40, 112, 64), (140, 112, 67),

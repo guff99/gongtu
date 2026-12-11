@@ -6,10 +6,10 @@ import sys
 
 from PIL import Image
 
-from gongtu_v2.contracts import RenderFrame, SolveResult, SolveStatus, SubtaskSpec, ViewProjection2D
-from gongtu_v2.eval import scorer
-from gongtu_v2.vision.preprocess import QualityError, preprocess
-from gongtu_v2.vision.view_regions import recognize_views
+from gongtu.contracts import RenderFrame, SolveResult, SolveStatus, SubtaskSpec, ViewProjection2D
+from gongtu.eval import scorer
+from gongtu.vision.preprocess import QualityError, preprocess
+from gongtu.vision.view_regions import recognize_views
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +68,8 @@ def grade_candidate(task, truth, candidate):
 
 def solve_and_save(tasks, output, *, config, client=None):
     """Give inference only problem sheets and persist the solver results."""
-    from gongtu_v2.llm.client import LLMClient
-    from gongtu_v2.orchestrator import solve_image
+    from gongtu.llm.client import LLMClient
+    from gongtu.orchestrator import solve_image
 
     output = scorer.output_directory(DATA, output)
     llm_client = client if client is not None else LLMClient(config)
@@ -115,7 +115,7 @@ def main(argv=None):
         if args.score_only:
             report = score_saved_outputs(tasks, args.out)
         else:
-            from gongtu_v2.config import load_config
+            from gongtu.config import load_config
 
             if args.env and not args.env.is_file():
                 raise FileNotFoundError(args.env)

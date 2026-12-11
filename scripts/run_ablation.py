@@ -4,9 +4,9 @@ import argparse
 from pathlib import Path
 import sys
 
-from gongtu_v2.eval import DEFAULT_EXCLUDED_BENCHMARK_TASKS
-from gongtu_v2.eval.ablation import COMMON_TIERS, TIERS, aggregate_ablation
-from gongtu_v2.eval.scorer import (
+from gongtu.eval import DEFAULT_EXCLUDED_BENCHMARK_TASKS
+from gongtu.eval.ablation import COMMON_TIERS, TIERS, aggregate_ablation
+from gongtu.eval.scorer import (
     EXAM_ROUTES,
     SOLID,
     catalog_tasks,
@@ -20,7 +20,7 @@ from gongtu_v2.eval.scorer import (
 
 
 def _tier_config(tier, env_path):
-    from gongtu_v2.config import AppConfig, load_config
+    from gongtu.config import AppConfig, load_config
 
     config = load_config(env_path)
     defaults = {
@@ -81,7 +81,7 @@ def main(argv=None):
                 else:
                     score_final_exam_offline(root, directory, task_ids=selected, excluded_task_ids=excluded)
             else:
-                from gongtu_v2.eval.runner import run_evaluation
+                from gongtu.eval.runner import run_evaluation
 
                 profile = args.env_dir / f"{tier}.env" if args.env_dir else None
                 config = _tier_config(tier, profile if profile is not None and profile.is_file() else args.env)

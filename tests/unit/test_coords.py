@@ -4,7 +4,7 @@ from math import dist
 import cadquery as cq
 import pytest
 
-from gongtu_v2.utils.coords import (
+from gongtu.utils.coords import (
     HLR_FRAMES,
     legacy_to_world_point,
     legacy_view_to_world_view,
@@ -17,7 +17,7 @@ from gongtu_v2.utils.coords import (
     world_to_legacy_point,
     world_view_to_legacy_view,
 )
-from gongtu_v2.viewer import cad_projection
+from gongtu.viewer import cad_projection
 
 VERTICES = {"S": (10, 40, 60), "A": (0, 10, 0), "B": (50, 15, 0), "C": (20, 55, 0)}
 VIEWS = ("front", "top", "left")

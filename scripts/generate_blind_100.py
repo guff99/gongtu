@@ -12,9 +12,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from gongtu_v2.adapters.grading_adapter import transform_projection_to_problem_px
-from gongtu_v2.contracts import RenderFrame, ViewProjection2D
-from gongtu_v2.utils.coords import project_world_point, view_depth
+from gongtu.adapters.grading_adapter import transform_projection_to_problem_px
+from gongtu.contracts import RenderFrame, ViewProjection2D
+from gongtu.utils.coords import project_world_point, view_depth
 
 if __package__:
     from . import generate_blind_18 as drawing

@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytest
 
-from gongtu_v2.contracts import (
+from gongtu.contracts import (
     BBox,
     LayoutEvidence,
     MiterLine45,
@@ -14,8 +14,8 @@ from gongtu_v2.contracts import (
     ViewProjection2D,
     ViewRegion,
 )
-from gongtu_v2.solvers.solid import verifier
-from gongtu_v2.solvers.solid.verifier import (
+from gongtu.solvers.solid import verifier
+from gongtu.solvers.solid.verifier import (
     _strip_centerlines,
     align_known_views,
     derive_missing_view_frames,
@@ -24,7 +24,7 @@ from gongtu_v2.solvers.solid.verifier import (
     render_view_highlight_overlays,
     verify_projections,
 )
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.vision.view_regions import LoadedViewLayout
 
 
 def line(start, end, **fields):
@@ -303,7 +303,7 @@ def test_missing_front_inherits_both_axes():
 def test_occt_hlr_curves_verify_and_derive_the_missing_front():
     import cadquery as cq
 
-    from gongtu_v2.solvers.solid.hlr import project_shape
+    from gongtu.solvers.solid.hlr import project_shape
 
     shape = cq.Workplane("XY").circle(12).extrude(20).val()
     projections = {view: project_shape(shape, view) for view in ("front", "top", "left")}

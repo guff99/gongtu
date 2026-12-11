@@ -11,13 +11,13 @@ import numpy as np
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gongtu_v2.contracts import BBox, ProblemViewLayout, RouteDecision, SolveStatus, ViewRegion
-from gongtu_v2.llm.prompts import build_solid_draft_prompts
-from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
-from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload
-from gongtu_v2.solvers.solid.sandbox import SandboxRequest, run_sandbox
-from gongtu_v2.utils.coords import HLR_FRAMES, make_standard_frame, project_world_point
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.contracts import BBox, ProblemViewLayout, RouteDecision, SolveStatus, ViewRegion
+from gongtu.llm.prompts import build_solid_draft_prompts
+from gongtu.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu.solvers.solid.pipeline import SolidDraftPayload
+from gongtu.solvers.solid.sandbox import SandboxRequest, run_sandbox
+from gongtu.utils.coords import HLR_FRAMES, make_standard_frame, project_world_point
+from gongtu.vision.view_regions import LoadedViewLayout
 from training.dedup_check import HeldOutIndex, artifact_ref, heldout_directories, topology_fingerprint, write_jsonl
 
 TRAIN_SYNTH_SEED = 20261299
@@ -260,9 +260,9 @@ def export_row(folder, draft, result, rng, target, degraded, *, partial=False, g
     guide_path = None
     if guide:
         try:
-            from gongtu_v2.vision.guide_overlay import render_guide_overlay
+            from gongtu.vision.guide_overlay import render_guide_overlay
         except ModuleNotFoundError as exc:
-            if exc.name != "gongtu_v2.vision.guide_overlay":
+            if exc.name != "gongtu.vision.guide_overlay":
                 raise
         else:
             destination = folder / "guide.png"

@@ -7,9 +7,9 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.utils.coords import make_standard_frame
-from gongtu_v2.vision.preprocess import preprocess
-from gongtu_v2.vision.view_regions import recognize_views
+from gongtu.utils.coords import make_standard_frame
+from gongtu.vision.preprocess import preprocess
+from gongtu.vision.view_regions import recognize_views
 
 
 def drawing(angle):
@@ -49,7 +49,7 @@ def framed_drawing(perspective):
     ("b100", {"front", "left"}),
 ])
 def test_tier_b_frame_is_neutralized_and_known_views_are_recognized(task_id, expected_views):
-    from gongtu_v2.vision.deskew import deskew_drawing
+    from gongtu.vision.deskew import deskew_drawing
 
     path = Path(__file__).resolve().parents[2] / "data" / "blind_100_v2" / task_id / "problem.png"
     if not path.is_file():
@@ -66,7 +66,7 @@ def test_tier_b_frame_is_neutralized_and_known_views_are_recognized(task_id, exp
 
 
 def test_page_frame_neutralization_preserves_margin_geometry_and_registration():
-    from gongtu_v2.vision.deskew import deskew_drawing
+    from gongtu.vision.deskew import deskew_drawing
 
     gray = np.full((440, 540), 255, np.uint8)
     cv2.rectangle(gray, (30, 30), (510, 410), 25, 4)
@@ -95,7 +95,7 @@ def test_page_frame_neutralization_preserves_margin_geometry_and_registration():
 
 
 def test_deskew_preserves_unchanged_clean_image_pixels():
-    from gongtu_v2.vision.deskew import deskew_drawing
+    from gongtu.vision.deskew import deskew_drawing
 
     source = drawing(0)
     result = deskew_drawing(source)
@@ -106,7 +106,7 @@ def test_deskew_preserves_unchanged_clean_image_pixels():
 
 @pytest.mark.parametrize("perspective", [False, True])
 def test_estimate_page_rectification_selects_outer_frame_and_skips_straight_page(perspective):
-    from gongtu_v2.vision import deskew
+    from gongtu.vision import deskew
 
     source, warp = framed_drawing(perspective)
     result = deskew.estimate_page_rectification(source)
@@ -133,7 +133,7 @@ def test_estimate_page_rectification_selects_outer_frame_and_skips_straight_page
     (2.5, True, []), (-4.6, True, []), (0.18, False, []), (7.0, False, ["excessive_skew"]),
 ])
 def test_deskew_estimates_signed_angle_and_respects_limits(angle, applied, warnings):
-    from gongtu_v2.vision.deskew import deskew_drawing
+    from gongtu.vision.deskew import deskew_drawing
 
     source = drawing(angle)
     result = deskew_drawing(source)
@@ -151,7 +151,7 @@ def test_deskew_estimates_signed_angle_and_respects_limits(angle, applied, warni
 
 
 def test_estimate_angle_ignores_a_long_slanted_geometry_edge():
-    from gongtu_v2.vision.deskew import estimate_angle
+    from gongtu.vision.deskew import estimate_angle
 
     gray = np.full((400, 500), 255, dtype=np.uint8)
     cv2.line(gray, (25, 60), (475, 172), 0, 3, cv2.LINE_AA)
@@ -161,7 +161,7 @@ def test_estimate_angle_ignores_a_long_slanted_geometry_edge():
 
 
 def test_estimate_angle_uses_separate_fragments_of_an_axis():
-    from gongtu_v2.vision.deskew import estimate_angle
+    from gongtu.vision.deskew import estimate_angle
 
     gray = np.full((400, 500), 255, dtype=np.uint8)
     for start in (55, 150, 245, 340):
@@ -172,7 +172,7 @@ def test_estimate_angle_uses_separate_fragments_of_an_axis():
 
 
 def test_affine_composition_and_nested_trace_round_trip():
-    from gongtu_v2.vision.deskew import (
+    from gongtu.vision.deskew import (
         back_project_pixel_records, compose_render_frame_inverse, deskew_drawing,
     )
 
@@ -195,7 +195,7 @@ def test_affine_composition_and_nested_trace_round_trip():
 
 
 def test_projective_frame_composition_and_paper_arc_back_projection():
-    from gongtu_v2.vision.deskew import back_project_pixel_records, compose_render_frame_inverse
+    from gongtu.vision.deskew import back_project_pixel_records, compose_render_frame_inverse
 
     inverse = (2., .1, 14., .2, 1.7, 9., -.0018, .0008, 1.)
 
@@ -255,11 +255,11 @@ def test_legacy_deskew_flag_is_ignored():
 
 
 def test_orchestrator_saves_affine_frames_and_original_trace_pixels(tmp_path, monkeypatch):
-    from gongtu_v2 import orchestrator
-    from gongtu_v2.config import AppConfig
-    from gongtu_v2.contracts import RouteDecision, SolveCandidate, SolveResult
-    from gongtu_v2.llm.client import LLMCallRecord
-    from gongtu_v2.vision.deskew import back_project_point, deskew_drawing
+    from gongtu import orchestrator
+    from gongtu.config import AppConfig
+    from gongtu.contracts import RouteDecision, SolveCandidate, SolveResult
+    from gongtu.llm.client import LLMCallRecord
+    from gongtu.vision.deskew import back_project_point, deskew_drawing
 
     source = drawing(2.5)
     expected = deskew_drawing(source)
@@ -305,10 +305,10 @@ def test_orchestrator_saves_affine_frames_and_original_trace_pixels(tmp_path, mo
 
 @pytest.mark.parametrize("shared_candidate", [False, True])
 def test_orchestrator_back_projects_both_candidate_lists_on_a_framed_page(tmp_path, monkeypatch, shared_candidate):
-    from gongtu_v2 import orchestrator
-    from gongtu_v2.config import AppConfig
-    from gongtu_v2.contracts import RouteDecision, SolveCandidate, SolveResult
-    from gongtu_v2.llm.client import LLMCallRecord
+    from gongtu import orchestrator
+    from gongtu.config import AppConfig
+    from gongtu.contracts import RouteDecision, SolveCandidate, SolveResult
+    from gongtu.llm.client import LLMCallRecord
 
     source, warp = framed_drawing(True)
     path = tmp_path / "framed.png"

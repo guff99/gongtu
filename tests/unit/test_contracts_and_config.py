@@ -7,9 +7,9 @@ from enum import StrEnum
 import pytest
 from pydantic import ValidationError
 
-from gongtu_v2 import cli
-from gongtu_v2.config import AppConfig, load_config
-from gongtu_v2.contracts import (
+from gongtu import cli
+from gongtu.config import AppConfig, load_config
+from gongtu.contracts import (
     Curve2D,
     Line2D,
     Point2D,
@@ -181,7 +181,7 @@ def test_curve_rejects_invalid_branch_sign():
 
 
 def test_failure_stage_matches_the_finite_contract():
-    from gongtu_v2.contracts import FailureStage
+    from gongtu.contracts import FailureStage
 
     assert issubclass(FailureStage, StrEnum)
     assert len(FailureStage.__members__) == 8
@@ -192,7 +192,7 @@ def test_failure_stage_matches_the_finite_contract():
 
 
 def test_solve_result_round_trips_failure_stage_and_alternative_candidates():
-    from gongtu_v2.contracts import FailureStage, SolveCandidate
+    from gongtu.contracts import FailureStage, SolveCandidate
 
     result = SolveResult.model_validate({
         "status": "partial", "route": "solid_orthographic", "failure_stage": "verifier_polarity",
@@ -209,13 +209,13 @@ def test_solve_result_round_trips_failure_stage_and_alternative_candidates():
 
 @pytest.mark.parametrize("module", ["routes", "summary_html"])
 def test_eval_import_does_not_load_solver_modules(module):
-    blocked = ("gongtu_v2.llm", "gongtu_v2.orchestrator")
+    blocked = ("gongtu.llm", "gongtu.orchestrator")
     if module == "routes":
-        blocked += ("gongtu_v2.eval.scorer", "cv2", "numpy", "openai", "cadquery", "OCP", "pydantic")
+        blocked += ("gongtu.eval.scorer", "cv2", "numpy", "openai", "cadquery", "OCP", "pydantic")
     process = subprocess.run(
         [sys.executable, "-B", "-c", f"""
 import sys
-import gongtu_v2.eval.{module}
+import gongtu.eval.{module}
 
 loaded = {{name for name in sys.modules if any(name == prefix or name.startswith(prefix + '.') for prefix in {blocked!r})}}
 assert not loaded, loaded
@@ -226,8 +226,8 @@ assert not loaded, loaded
 
 
 def test_eval_routes_exposes_frozen_routes_and_labels():
-    from gongtu_v2.contracts import FailureStage
-    from gongtu_v2.eval.routes import EXAM_ROUTES, FAILURE_STAGE_LABELS, ROUTE_LABELS
+    from gongtu.contracts import FailureStage
+    from gongtu.eval.routes import EXAM_ROUTES, FAILURE_STAGE_LABELS, ROUTE_LABELS
 
     assert EXAM_ROUTES == {
         **dict.fromkeys(("q01", "q04", "q05", "q06", "q07", "q10", "q11", "q12", "q13"), "descriptive_geometry"),
@@ -394,7 +394,7 @@ def test_config_loads_default_dotenv_and_validates_limits(clean_config_env, monk
 
 def test_check_env_command_reports_success():
     process = subprocess.run(
-        [sys.executable, "-m", "gongtu_v2.cli", "check-env", "--json"],
+        [sys.executable, "-m", "gongtu.cli", "check-env", "--json"],
         capture_output=True,
         text=True,
         timeout=60,

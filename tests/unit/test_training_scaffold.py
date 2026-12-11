@@ -6,10 +6,10 @@ import pytest
 import yaml
 from PIL import Image, ImageDraw
 
-from gongtu_v2.solvers.solid.ast_guard import validate_cadquery_code
-from gongtu_v2.solvers.solid.hlr import project_shape
-from gongtu_v2.solvers.solid.pipeline import SolidDraftPayload
-from gongtu_v2.viewer.mesh_export import mesh_from_shape
+from gongtu.solvers.solid.ast_guard import validate_cadquery_code
+from gongtu.solvers.solid.hlr import project_shape
+from gongtu.solvers.solid.pipeline import SolidDraftPayload
+from gongtu.viewer.mesh_export import mesh_from_shape
 
 ROOT = Path(__file__).resolve().parents[2]
 BOX = "import cadquery as cq\ndef build_model():\n    return cq.Workplane('XY').box(40, 22, 12)\n"
@@ -157,7 +157,7 @@ def test_converter_translates_deepcad_and_cad_recode_sources(tmp_path):
 def test_deepcad_respects_arc_reference_when_endpoints_are_reversed():
     from math import pi
 
-    from gongtu_v2.solvers.solid.sandbox import SandboxRequest, run_sandbox
+    from gongtu.solvers.solid.sandbox import SandboxRequest, run_sandbox
     from training.convert_ortho2cad import _sketch_wire
 
     a, b = {"x": 10, "y": 0}, {"x": -10, "y": 0}

@@ -3,12 +3,12 @@ from math import cos, dist, radians, sin, sqrt
 
 import pytest
 
-from gongtu_v2.contracts import RenderFrame, SolveResult, SolveStatus
-from gongtu_v2.eval.scorer import grade_candidate
-from gongtu_v2.solvers.descriptive import solve_descriptive
-from gongtu_v2.solvers.descriptive.construction_planner import validate_steps
-from gongtu_v2.solvers.descriptive.polyhedra import classify_line, classify_plane
-from gongtu_v2.utils.coords import (
+from gongtu.contracts import RenderFrame, SolveResult, SolveStatus
+from gongtu.eval.scorer import grade_candidate
+from gongtu.solvers.descriptive import solve_descriptive
+from gongtu.solvers.descriptive.construction_planner import validate_steps
+from gongtu.solvers.descriptive.polyhedra import classify_line, classify_plane
+from gongtu.utils.coords import (
     make_standard_frame,
     project_world_point,
     recover_world_point,

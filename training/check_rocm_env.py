@@ -10,7 +10,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gongtu_v2.solvers.solid.sandbox import SandboxRequest, run_sandbox
+from gongtu.solvers.solid.sandbox import SandboxRequest, run_sandbox
 
 
 def sandbox_check() -> dict:

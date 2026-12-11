@@ -11,9 +11,9 @@ from unittest.mock import create_autospec
 from PIL import Image, ImageDraw
 import pytest
 
-from gongtu_v2 import cli, orchestrator
-from gongtu_v2.config import AppConfig
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
+from gongtu import cli, orchestrator
+from gongtu.config import AppConfig
+from gongtu.llm.client import LLMCallRecord, LLMClient, LLMResponse
 
 
 def _drawing(path, *, descriptive=False):

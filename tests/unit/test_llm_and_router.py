@@ -11,17 +11,17 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.config import AppConfig
-from gongtu_v2.contracts import BBox, ProblemViewLayout, RouteDecision, ViewRegion
-from gongtu_v2.llm.client import LLMClient, encode_image_data_url, extract_json_object
-from gongtu_v2.llm.prompts import (
+from gongtu.config import AppConfig
+from gongtu.contracts import BBox, ProblemViewLayout, RouteDecision, ViewRegion
+from gongtu.llm.client import LLMClient, encode_image_data_url, extract_json_object
+from gongtu.llm.prompts import (
     build_descriptive_anchor_prompts,
     build_router_prompts,
     build_solid_draft_prompts,
     build_solid_refinement_prompts,
 )
-from gongtu_v2.router import classify_problem, render_annotated_layout
-from gongtu_v2.vision.view_regions import LoadedViewLayout
+from gongtu.router import classify_problem, render_annotated_layout
+from gongtu.vision.view_regions import LoadedViewLayout
 
 
 def _completion(text, *, usage=None):

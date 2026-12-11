@@ -12,21 +12,21 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from gongtu_v2.adapters.grading_adapter import build_subtask_answers
-from gongtu_v2.contracts import MiterLine45, RenderFrame, RouteDecision, SolveCandidate, SolveResult, SolveStatus
-from gongtu_v2.eval.scorer import catalog_tasks, grade_result, score_blind_dataset_offline
-from gongtu_v2.llm.client import LLMCallRecord, LLMClient, LLMResponse
-from gongtu_v2.orchestrator import _save_solution
-from gongtu_v2.solvers.descriptive.bridge import solve_descriptive
-from gongtu_v2.solvers.descriptive import pipeline
-from gongtu_v2.solvers.descriptive.pipeline import (
+from gongtu.adapters.grading_adapter import build_subtask_answers
+from gongtu.contracts import MiterLine45, RenderFrame, RouteDecision, SolveCandidate, SolveResult, SolveStatus
+from gongtu.eval.scorer import catalog_tasks, grade_result, score_blind_dataset_offline
+from gongtu.llm.client import LLMCallRecord, LLMClient, LLMResponse
+from gongtu.orchestrator import _save_solution
+from gongtu.solvers.descriptive.bridge import solve_descriptive
+from gongtu.solvers.descriptive import pipeline
+from gongtu.solvers.descriptive.pipeline import (
     DescriptiveExtraction, _assemble_payload, _plane_equation, solve_descriptive_problem,
 )
-from gongtu_v2.solvers.descriptive.polyhedra import stabilize_short_miter
-from gongtu_v2.vision.anchor_snap import RawAnchor, SnappedAnchor, adjust_orthographic_anchors, snap_anchor
-from gongtu_v2.vision.joint_adjust import joint_adjust, reorder_polygon_by_ink
-from gongtu_v2.vision.som_candidates import Candidate, CandidateGraph, extract_candidates
-from gongtu_v2.vision.view_regions import recognize_views
+from gongtu.solvers.descriptive.polyhedra import stabilize_short_miter
+from gongtu.vision.anchor_snap import RawAnchor, SnappedAnchor, adjust_orthographic_anchors, snap_anchor
+from gongtu.vision.joint_adjust import joint_adjust, reorder_polygon_by_ink
+from gongtu.vision.som_candidates import Candidate, CandidateGraph, extract_candidates
+from gongtu.vision.view_regions import recognize_views
 
 
 ROOT = Path(__file__).resolve().parents[2]

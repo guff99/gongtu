@@ -2,9 +2,9 @@
 
 - **日期**：2026-12-08（已吸收 Codex 对抗评审全部 8 项阻塞修复）
 - **状态**：待人工审阅与批准（Pre-Implementation Design Spec）
-- **证据底座**：[r2-modeling-and-benchmark-survey.md](file:///C:/Users/guff/Desktop/gongtu-v2/docs/research/r2-modeling-and-benchmark-survey.md)（`E1`–`E16`）、[mode-d-r2-eval-audit-summary.md](file:///C:/Users/guff/Desktop/gongtu-v2/.codex-tasks/mode-d-r2-eval-audit-summary.md)、[mode-d-v2-r1-audit-summary.md](file:///C:/Users/guff/Desktop/gongtu-v2/.codex-tasks/mode-d-v2-r1-audit-summary.md)、[mode-c-decouple-contracts-summary.md](file:///C:/Users/guff/Desktop/gongtu-v2/.codex-tasks/mode-c-decouple-contracts-summary.md)、[mode-c-spec-review-summary.md](file:///C:/Users/guff/Desktop/gongtu-v2/.codex-tasks/mode-c-spec-review-summary.md)
+- **证据底座**：[r2-modeling-and-benchmark-survey.md](file:///C:/Users/guff/Desktop/gongtu/docs/research/r2-modeling-and-benchmark-survey.md)（`E1`–`E16`）、[mode-d-r2-eval-audit-summary.md](file:///C:/Users/guff/Desktop/gongtu/.codex-tasks/mode-d-r2-eval-audit-summary.md)、[mode-d-v2-r1-audit-summary.md](file:///C:/Users/guff/Desktop/gongtu/.codex-tasks/mode-d-v2-r1-audit-summary.md)、[mode-c-decouple-contracts-summary.md](file:///C:/Users/guff/Desktop/gongtu/.codex-tasks/mode-c-decouple-contracts-summary.md)、[mode-c-spec-review-summary.md](file:///C:/Users/guff/Desktop/gongtu/.codex-tasks/mode-c-spec-review-summary.md)
 - **已锁定的作用域与铁律（用户确认 `A1`–`A4`）**：
-  1. 同时涵盖**「契约/评测/Blind-100 v2 三档标尺」**与**「R2 求解器核心解耦与校验漏洞修复」**；**严禁修改 `src/gongtu_v2/solvers/descriptive/` 下任何 R1 求解器代码**，R1 扩展题型真值完全在 `scripts/generate_blind_100_v2.py` 与可选契约字段内构建。
+  1. 同时涵盖**「契约/评测/Blind-100 v2 三档标尺」**与**「R2 求解器核心解耦与校验漏洞修复」**；**严禁修改 `src/gongtu/solvers/descriptive/` 下任何 R1 求解器代码**，R1 扩展题型真值完全在 `scripts/generate_blind_100_v2.py` 与可选契约字段内构建。
   2. `Blind-100 v2` 在单一主集内按 **`60 Clean / 25 A 档微残差 / 15 B 档有框 3×3 透视`** 分层（全家族均有退化，无 0 退化盲区），并在评测报告强制分档统计 `clean / tier_a / tier_b`（同时保留旧 `clean / scan_degraded` 兼容口径）。
   3. 严禁修改 `data/blind_100/`（v1）、`data/eval/blind_18/`、`data/eval/final_exam/`（含 `app/grading/`）；R2 60 题采用与 `training/synth_chinese_cad.py` 及 `Blind-18` 完全隔离的 10 个独立 `held_out_family` 构型。
   4. 合入 R1 内部「归一化图形 ROI `pHash > 6` + 参数间距 + 构型签名」去重、4 项 Scorer 诊断增强与 `config.py` `qwen4-max` 默认值清理，100% 向后兼容旧报告与 `tests/unit/`。
@@ -43,7 +43,7 @@ flowchart LR
 ## 二、核心组件与接口契约（Components & Contracts）
 
 ### 2.1 契约与配置升级（`eval/routes.py`, `contracts.py`, `config.py`, `sandbox_schema.py`）`[Bound: Review #1, #2, #6, #8]`
-- **`eval/routes.py`**（无重依赖新模块）：唯一持有 `EXAM_ROUTES`、路由中文标签及共享数据集常量；`orchestrator.py`、`eval/scorer.py`、`eval/summary_html.py` 统一从中导入，彻底打破循环依赖并保住 `--score-only` 禁止导入 `gongtu_v2.llm` 的进程守卫。
+- **`eval/routes.py`**（无重依赖新模块）：唯一持有 `EXAM_ROUTES`、路由中文标签及共享数据集常量；`orchestrator.py`、`eval/scorer.py`、`eval/summary_html.py` 统一从中导入，彻底打破循环依赖并保住 `--score-only` 禁止导入 `gongtu.llm` 的进程守卫。
 - **`RenderFrame`（`contracts.py`）**：
   - 保留既有 6 系数仿射字段 `matrix` 与默认 `v1_affine` 行为不变；
   - 新增可选 `homography: list[float] | None = None`（行优先 9 浮点数，`engineering_px → problem_px`，强制校验 `|h[8]| > 1e-8` 后**唯一按 $h_8$ 归一化使 $h_8 = 1.0$**，消除 `H` 与 `-H` 符号二义性）与 `frame_version: Literal["v1_affine", "v2_homography"] = "v1_affine"`；
@@ -153,10 +153,10 @@ flowchart LR
 
 Spec 批准后，严格按 `/codex-worker` 规范串行派发（每次 1 个内聚 Diff、完成后经 Antigravity 逐行 Diff 审查 + `pytest` 独立复验再进入下一步）：
 
-1. **Dispatch 1（轻量路由注册表、契约与配置解耦）**：`src/gongtu_v2/eval/routes.py`（新）、`src/gongtu_v2/contracts.py`、`src/gongtu_v2/config.py`、`src/gongtu_v2/eval/summary_html.py`（迁出 `orchestrator` 循环导入，保持 `qNN` 明细入口） + `tests/unit/test_contracts_and_config.py`。
-2. **Dispatch 2（Live Tier-B 矫正与逆变换编排接线）**：`src/gongtu_v2/vision/deskew.py`、`src/gongtu_v2/orchestrator.py`、`src/gongtu_v2/adapters/grading_adapter.py` + `tests/unit/test_deskew.py`、`tests/unit/test_adapters.py`。
-3. **Dispatch 3（R2 沙盒阶段归因、多实体拦截与低长度极性校验）**：`src/gongtu_v2/solvers/solid/sandbox_schema.py`、`src/gongtu_v2/solvers/solid/sandbox.py`、`src/gongtu_v2/solvers/solid/worker.py`、`src/gongtu_v2/solvers/solid/line_style.py` + `tests/unit/test_sandbox_cross_platform.py`、`tests/unit/test_line_style_verifier.py`。
-4. **Dispatch 4（R2 Verifier 局部精密校验与 Pipeline 补丁后验/多候选保留）**：`src/gongtu_v2/solvers/solid/verifier.py`、`src/gongtu_v2/solvers/solid/pipeline.py` + `tests/unit/test_verifier.py`、`tests/unit/test_solid_pipeline.py`。
-5. **Dispatch 5（统一离线 Scorer、明细/汇总渲染同步与 `eval_blind_18` 兼容）**：`src/gongtu_v2/eval/scorer.py`、`src/gongtu_v2/eval/summary_html.py`（更新 `selected_overlay_path` 优先查找逻辑）、`scripts/eval_blind_18.py` + `tests/unit/test_scorer_anti_fake_green.py`、`tests/unit/test_eval_summary_html.py`、`tests/unit/test_blind_18.py`。
+1. **Dispatch 1（轻量路由注册表、契约与配置解耦）**：`src/gongtu/eval/routes.py`（新）、`src/gongtu/contracts.py`、`src/gongtu/config.py`、`src/gongtu/eval/summary_html.py`（迁出 `orchestrator` 循环导入，保持 `qNN` 明细入口） + `tests/unit/test_contracts_and_config.py`。
+2. **Dispatch 2（Live Tier-B 矫正与逆变换编排接线）**：`src/gongtu/vision/deskew.py`、`src/gongtu/orchestrator.py`、`src/gongtu/adapters/grading_adapter.py` + `tests/unit/test_deskew.py`、`tests/unit/test_adapters.py`。
+3. **Dispatch 3（R2 沙盒阶段归因、多实体拦截与低长度极性校验）**：`src/gongtu/solvers/solid/sandbox_schema.py`、`src/gongtu/solvers/solid/sandbox.py`、`src/gongtu/solvers/solid/worker.py`、`src/gongtu/solvers/solid/line_style.py` + `tests/unit/test_sandbox_cross_platform.py`、`tests/unit/test_line_style_verifier.py`。
+4. **Dispatch 4（R2 Verifier 局部精密校验与 Pipeline 补丁后验/多候选保留）**：`src/gongtu/solvers/solid/verifier.py`、`src/gongtu/solvers/solid/pipeline.py` + `tests/unit/test_verifier.py`、`tests/unit/test_solid_pipeline.py`。
+5. **Dispatch 5（统一离线 Scorer、明细/汇总渲染同步与 `eval_blind_18` 兼容）**：`src/gongtu/eval/scorer.py`、`src/gongtu/eval/summary_html.py`（更新 `selected_overlay_path` 优先查找逻辑）、`scripts/eval_blind_18.py` + `tests/unit/test_scorer_anti_fake_green.py`、`tests/unit/test_eval_summary_html.py`、`tests/unit/test_blind_18.py`。
 6. **Dispatch 6（去重升级、`Blind-100 v2` 生成器与 Oracle 闭环自测）**：`training/dedup_check.py`、`scripts/generate_blind_100_v2.py` + 生成 `data/blind_100_v2/`、`health_report.*`、`contact_sheets/` 与 `tests/unit/test_blind_100_v2.py`（Oracle `100/100` + 负样本反假绿）。
 7. **Dispatch 7（全量验收、人工抽检拼图确认与独立 commit 冻结）**：跑通全套 `pytest`，呈交 `health_report` 与拼图网格供人工抽检确认后 commit 冻结，再正式申请批准实跑 `Blind-100 v2` 全量评测基线与 R2 Error Analysis。
