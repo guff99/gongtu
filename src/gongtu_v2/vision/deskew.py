@@ -125,6 +125,31 @@ def _canonical_matrix(matrix: np.ndarray) -> Homography:
     return tuple((matrix / matrix[2, 2]).ravel().tolist())
 
 
+def _neutralize_page_frame(gray: np.ndarray) -> None:
+    """Whiten the rectified frame in place while keeping its pixel coordinates."""
+    depth = max(3, round(.012 * min(gray.shape)))
+    sides = (gray, gray[::-1], gray.T, gray.T[::-1])
+    bands = [side[:depth] for side in sides]
+    coverage = [(band < 160).mean(axis=1) for band in bands]
+    # The detected quadrilateral should leave a narrow, nearly full-length
+    # ruling on each side before the transition to paper.
+    anchors = [np.flatnonzero(side >= .80) for side in coverage]
+    if any(not len(rows) or rows[0] >= depth // 2 for rows in anchors):
+        return
+    for band, support, rows in zip(bands, coverage, anchors):
+        start = rows[0]
+        paper = np.flatnonzero(support[start:] < .50)
+        if not len(paper):
+            continue
+        # Include the interpolated edge of the ruling. Stop each inward
+        # run at the first light pixel to preserve separate margin strokes.
+        stop = start + paper[0] + 1
+        ink = band[start:stop] < 210
+        edge_ink = np.logical_and.accumulate(ink, axis=0)
+        band[start:stop][edge_ink] = 255
+        band[:start][band[:start] < 210] = 255
+
+
 def estimate_page_rectification(image_bytes: bytes) -> PageRectification:
     """Rectify a complete page frame, or correct a mild unframed scan rotation."""
     with Image.open(BytesIO(image_bytes)) as source:
@@ -140,6 +165,7 @@ def estimate_page_rectification(image_bytes: bytes) -> PageRectification:
         matrix = cv2.getPerspectiveTransform(corners, target)
         inverse = np.linalg.inv(matrix)
         warped = cv2.warpPerspective(gray, matrix, (width, height), borderValue=255)
+        _neutralize_page_frame(warped)
         return PageRectification(
             _encode_png(warped), warped, 0., True, _IDENTITY, _IDENTITY, [], rect_kind="homography",
             m_rect_3x3=_canonical_matrix(matrix), m_inv_3x3=_canonical_matrix(inverse),

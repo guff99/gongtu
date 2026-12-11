@@ -17,6 +17,9 @@ from pathlib import Path
 import tempfile
 
 
+_DEFAULT_RELATIVE_TOLERANCE = 1e-7
+
+
 def _method(obj, name):
     return getattr(obj, name + "_s", None) or getattr(obj, name)
 
@@ -75,7 +78,7 @@ class Kernel:
                 if value:
                     _method(self.Interface, "SetCVal")(key, value)
 
-    def metrics(self, shape):
+    def metrics(self, shape, *, relative_tolerance=_DEFAULT_RELATIVE_TOLERANCE):
         shape = getattr(shape, "wrapped", shape)
         if not isinstance(shape, self.TopoDS.TopoDS_Shape):
             raise TypeError("shape does not belong to the selected STEP backend")
@@ -96,31 +99,50 @@ class Kernel:
         visit(shape)
         if not solids:
             raise ValueError("shape must contain at least one solid")
+        # Keep each integral's error budget small compared with the tolerance
+        # for comparing two independently integrated volumes.
+        integration_budget = min(1e-6, relative_tolerance / 10)
+        integrations = [("VolumeProperties", 1e-9, (True, False))]
+        if integration_budget > 0:
+            # Gauss-Kronrod can converge on trims where the first rule stalls.
+            # Enable subdivision at B-spline spans introduced by STEP.
+            integrations.append(("VolumePropertiesGK", integration_budget, (True, True)))
         volume = 0.0
+        integration_epsilons = []
         integration_errors = []
         for solid in solids:
-            props = self.GProp.GProp_GProps()
-            # The default non-adaptive integral can drift after STEP changes
-            # trim parameterization (e.g. intersecting cylindrical holes).
-            error = _method(self.props, "VolumeProperties")(solid, props, 1e-9, True, False)
-            if not math.isfinite(error) or error > 1e-9:
-                raise RuntimeError("adaptive volume integration did not reach its requested accuracy")
-            integration_errors.append(error)
-            mass = props.Mass()
-            if not math.isfinite(mass) or mass <= 0:
-                raise ValueError("each solid must have positive finite oriented volume")
+            for method, epsilon, flags in integrations:
+                props = self.GProp.GProp_GProps()
+                error = _method(self.props, method)(solid, props, epsilon, *flags)
+                if not math.isfinite(error) or error < 0:
+                    break
+                mass = props.Mass()
+                if not math.isfinite(mass) or mass <= 0:
+                    raise ValueError("each solid must have positive finite oriented volume")
+                if error <= min(epsilon, integration_budget):
+                    break
+            error_limit = min(epsilon, integration_budget)
+            if not 0 <= error <= error_limit:
+                raise RuntimeError(
+                    "adaptive volume integration did not reach its requested accuracy "
+                    f"(epsilon={epsilon:g}, error estimate={error:g}, limit={error_limit:g})"
+                )
             volume += mass
+            integration_epsilons.append(epsilon)
+            integration_errors.append(error)
+        if not math.isfinite(volume):
+            raise ValueError("total solid volume must be finite")
         bounds = self.Bnd.Bnd_Box()
         _method(self.bounds, "AddOptimal")(shape, bounds, False, False)
         values = list(bounds.Get())
         if not all(math.isfinite(v) for v in values):
             raise ValueError("shape bounding box must be finite")
         return {"valid": True, "solid_count": len(solids), "volume_mm3": volume,
-                "volume_integration_epsilon": 1e-9,
+                "volume_integration_epsilon": max(integration_epsilons),
                 "max_volume_integration_error_estimate": max(integration_errors),
                 "bounds_mm": values, "size_mm": [values[i+3]-values[i] for i in range(3)]}
 
-    def read(self, path):
+    def read(self, path, *, relative_tolerance=_DEFAULT_RELATIVE_TOLERANCE):
         source = Path(path)
         if not source.is_file():
             raise FileNotFoundError(source)
@@ -135,7 +157,7 @@ class Kernel:
             if reader.TransferRoots() <= 0 or reader.NbShapes() <= 0:
                 raise ValueError("STEP reader transferred no shapes")
             shape = reader.OneShape()
-            self.metrics(shape)
+            self.metrics(shape, relative_tolerance=relative_tolerance)
         return shape, source_units
 
     def write(self, shape, path, schema):
@@ -162,8 +184,11 @@ def inspect_step(path, backend="auto"):
 
 def export_step(shape, out_path, *, backend="auto", source_mode="dimensioned",
                 assumptions=None, expected_solids=1, schema="AP214IS",
-                relative_tolerance=1e-7, length_tolerance_mm=1e-5, report_path=None):
+                relative_tolerance=_DEFAULT_RELATIVE_TOLERANCE, length_tolerance_mm=1e-5, report_path=None):
     """Export + round-trip. Promote the output atomically only after validation.
+
+    The report includes the largest accepted integration epsilon and error
+    estimate for the source and readback shapes.
 
     Compare against the exact BRep used for projections, not a separately rebuilt
     shape. The caller records dimensional provenance; it is not inferred here.
@@ -191,7 +216,7 @@ def export_step(shape, out_path, *, backend="auto", source_mode="dimensioned",
         raise ValueError("validation report and STEP output paths must be different")
     raw = getattr(shape, "wrapped", shape)
     kernel = Kernel(backend, raw)
-    before = kernel.metrics(raw)
+    before = kernel.metrics(raw, relative_tolerance=relative_tolerance)
     if before["solid_count"] != expected_solids:
         raise ValueError(f"expected {expected_solids} solids, got {before['solid_count']}")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -199,8 +224,8 @@ def export_step(shape, out_path, *, backend="auto", source_mode="dimensioned",
     with tempfile.TemporaryDirectory(prefix=".step-validate-", dir=target.parent) as temporary:
         candidate = Path(temporary) / target.name
         kernel.write(raw, candidate, schema)
-        reread, file_units = kernel.read(candidate)
-        after = kernel.metrics(reread)
+        reread, file_units = kernel.read(candidate, relative_tolerance=relative_tolerance)
+        after = kernel.metrics(reread, relative_tolerance=relative_tolerance)
         bbox_error = max(abs(a-b) for a, b in zip(before["bounds_mm"], after["bounds_mm"]))
         volume_error = abs(after["volume_mm3"]-before["volume_mm3"])
         volume_relative_error = volume_error / before["volume_mm3"]

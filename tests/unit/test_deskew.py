@@ -1,5 +1,6 @@
 from io import BytesIO
 from math import atan2, cos, sin
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -36,6 +37,71 @@ def framed_drawing(perspective):
     buffer = BytesIO()
     Image.fromarray(image).save(buffer, "PNG")
     return buffer.getvalue(), warp
+
+
+@pytest.mark.parametrize(("task_id", "expected_views"), [
+    ("b046", {"front", "top"}),
+    ("b052", {"left", "top"}),
+    ("b058", {"left", "top"}),
+    ("b064", {"front", "left"}),
+    ("b076", {"front", "top"}),
+    ("b094", {"front", "left"}),
+    ("b100", {"front", "left"}),
+])
+def test_tier_b_frame_is_neutralized_and_known_views_are_recognized(task_id, expected_views):
+    from gongtu_v2.vision.deskew import deskew_drawing
+
+    path = Path(__file__).resolve().parents[2] / "data" / "blind_100_v2" / task_id / "problem.png"
+    if not path.is_file():
+        pytest.skip("Local Blind-100 v2 assets are unavailable")
+    result = deskew_drawing(path.read_bytes())
+    assert result.rect_kind == "homography"
+    regions = recognize_views(result.gray).layout.view_regions
+    assert sorted(r.view for r in regions if r.ink_status == "present") == sorted(expected_views)
+    height, width = result.gray.shape
+    assert all(r.box.w < .9 * width or r.box.h < .9 * height for r in regions)
+    gray = result.gray
+    for edge in (gray[:5], gray[-5:], gray[:, :5], gray[:, -5:]):
+        assert np.quantile(edge, .05) > 200
+
+
+def test_page_frame_neutralization_preserves_margin_geometry_and_registration():
+    from gongtu_v2.vision.deskew import deskew_drawing
+
+    gray = np.full((440, 540), 255, np.uint8)
+    cv2.rectangle(gray, (30, 30), (510, 410), 25, 4)
+    # This long drawing edge is inside the search band but separated by white paper.
+    cv2.line(gray, (55, 35), (470, 35), 0, 1)
+    corners = np.float32([[30, 30], [510, 30], [510, 410], [30, 410]])
+    tilted = np.float32([[49, 42], [501, 25], [525, 390], [26, 416]])
+    transform = cv2.getPerspectiveTransform(corners, tilted)
+    source = cv2.warpPerspective(gray, transform, gray.shape[::-1], borderValue=255)
+    encoded = BytesIO()
+    Image.fromarray(source).save(encoded, "PNG")
+    result = deskew_drawing(encoded.getvalue())
+    assert result.rect_kind == "homography"
+    height, width = result.gray.shape
+    forward, inverse = (np.array(m).reshape(3, 3) for m in (result.m_rect_3x3, result.m_inv_3x3))
+    points = cv2.perspectiveTransform(np.float64([[[60, 35], [240, 35], [465, 35]]]), transform)
+    rectified = cv2.perspectiveTransform(points, forward)
+    np.testing.assert_allclose(cv2.perspectiveTransform(rectified, inverse), points, atol=1e-10, rtol=0)
+    unfiltered = cv2.warpPerspective(source, forward, (width, height), borderValue=255)
+    for x, y in np.rint(rectified[0]).astype(int):
+        patch = np.s_[y-1:y+2, x-1:x+2]
+        assert unfiltered[patch].min() < 175
+        np.testing.assert_array_equal(result.gray[patch], unfiltered[patch])
+    assert np.quantile(result.gray[1], .05) > 200
+    np.testing.assert_array_equal(np.array(Image.open(BytesIO(result.image_bytes))), result.gray)
+
+
+def test_deskew_preserves_unchanged_clean_image_pixels():
+    from gongtu_v2.vision.deskew import deskew_drawing
+
+    source = drawing(0)
+    result = deskew_drawing(source)
+    assert not result.applied
+    assert result.image_bytes == source
+    np.testing.assert_array_equal(result.gray, np.array(Image.open(BytesIO(source))))
 
 
 @pytest.mark.parametrize("perspective", [False, True])

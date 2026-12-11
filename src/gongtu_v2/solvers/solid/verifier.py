@@ -178,69 +178,88 @@ def _strip_centerlines(obs: np.ndarray) -> np.ndarray:
     """Remove confirmed axis-aligned centerlines from a view ink crop."""
     if not np.any(obs):
         return obs
-    h, w = obs.shape
     mask01 = (obs > 0).astype(np.uint8)
-    count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask01, connectivity=8)
-    stroke = _stroke_width(obs)
-    max_thick = max(9, stroke * 3 + 3)
-    dot_max = max(14, stroke * 4 + 4)
-
-    drop_labels: set[int] = set()
-    for axis in (0, 1):  # 0 = horizontal centerline, 1 = vertical centerline
-        span_limit = w if axis == 0 else h
-        slender = []
-        for lbl in range(1, count):
-            x, y, cw, ch, _area = (int(v) for v in stats[lbl])
-            along = cw if axis == 0 else ch
-            across = ch if axis == 0 else cw
-            if across > max_thick:
-                continue
-            is_dash = along >= max(16, across * 2.5)
-            is_dot = not is_dash and along <= dot_max and across <= dot_max
-            if not (is_dot or is_dash):
-                continue
-            pos = float(centroids[lbl][1] if axis == 0 else centroids[lbl][0])
-            lo = x if axis == 0 else y
-            hi = lo + along
-            slender.append((lbl, pos, lo, hi, along, is_dot, is_dash))
-        if len(slender) < 3:
-            continue
-        slender.sort(key=lambda item: item[1])
-        used = [False] * len(slender)
-        tol = max(4.0, stroke * 1.8)
-        for i in range(len(slender)):
-            if used[i]:
-                continue
-            group = [slender[i]]
-            used[i] = True
-            ref_pos = slender[i][1]
-            for j in range(i + 1, len(slender)):
-                if not used[j] and abs(slender[j][1] - ref_pos) <= tol:
-                    group.append(slender[j])
-                    used[j] = True
-            if len(group) < 3:
-                continue
-            dots = [g for g in group if g[5]]
-            dashes = [g for g in group if g[6]]
-            if not dots or len(dashes) < 2:
-                continue
-            max_dash = max(g[4] for g in dashes)
-            true_dots = [g for g in dots if g[4] <= max_dash * 0.45]
-            if not true_dots:
-                continue
-            line_span = max(g[3] for g in group) - min(g[2] for g in group)
-            if line_span < span_limit * 0.45:
-                continue
-            for g in (*true_dots, *dashes):
-                drop_labels.add(g[0])
-
-    remove = np.isin(labels, list(drop_labels))
-    remove |= _connected_centerline_pixels(mask01)
+    remove = _connected_centerline_pixels(mask01)
+    # Local axes (for example, across a semicircular cutout) need not span
+    # the view or pass through its midpoint.
+    wall_width = max(3, 2 * _stroke_width(obs) - 1)
+    for ink, drop in ((mask01, remove), (mask01.T, remove.T)):
+        walls = _perpendicular_strokes(ink, wall_width)
+        thin = (ink > 0) & ~walls
+        for row in np.flatnonzero(thin.sum(axis=1) >= 17):
+            drop[row] |= _chain_dot_pixels(ink[row], thin[row], wall_width)
     if not np.any(remove) or np.count_nonzero(remove) > .35 * np.count_nonzero(mask01):
         return obs
     cleaned = obs.copy()
     cleaned[remove] = 0
     return cleaned
+
+
+def _perpendicular_strokes(ink: np.ndarray, width: int) -> np.ndarray:
+    # Keep the whole crossing stroke, including its edges.
+    return cv2.morphologyEx(
+        ink, cv2.MORPH_OPEN, np.ones((width, 1), np.uint8),
+        borderType=cv2.BORDER_CONSTANT, borderValue=0,
+    ) > 0
+
+
+def _ink_runs(row: np.ndarray) -> np.ndarray:
+    return np.flatnonzero(np.diff(np.r_[False, row != 0, False])).reshape(-1, 2)
+
+
+def _chain_dot_pixels(ink: np.ndarray, thin: np.ndarray, wall_width: int) -> np.ndarray:
+    removed = np.zeros_like(thin)
+    raw_runs = _ink_runs(ink)
+    thin_runs = _ink_runs(thin)
+    for runs in (raw_runs, thin_runs):
+        lengths = runs[:, 1] - runs[:, 0]
+        for i in range(1, len(runs) - 1):
+            left, dot, right = lengths[i - 1:i + 2]
+            gaps = runs[i:i + 2, 0] - runs[i - 1:i + 1, 1]
+            if (min(left, right) < max(8, 2 * wall_width, 2.5 * dot)
+                    or max(left, right) > 2 * min(left, right)
+                    or gaps.min() < 2 or gaps.max() > min(left, right) * .65
+                    or gaps.max() > 2 * gaps.min()):
+                continue
+            # A dot created by cutting through a wall is not cadence evidence.
+            dot_start, dot_end = runs[i]
+            if ink[dot_start - 1] or ink[dot_end] or not thin[dot_start:dot_end].all():
+                continue
+            left_support = thin[slice(*runs[i - 1])].mean()
+            right_support = thin[slice(*runs[i + 1])].mean()
+            if min(left_support, right_support) == 0 or max(left_support, right_support) < .5:
+                continue
+
+            for a, b in runs[i - 1:i + 2]:
+                removed[a:b] |= thin[a:b]
+
+            # The seed predicts neighboring slots when a crossing or lost ink
+            # clips a dash. Match only whole thin fragments within a slot.
+            # A crossing can shorten one measured dash.
+            dash = max(left, right)
+            gap = round(float(gaps.mean()))
+            slack = max(1, gap // 3)
+            for direction, edge in ((-1, dot_start - gap - dash), (1, dot_end + gap + dash)):
+                misses = 0
+                for step in range(len(runs) + len(thin_runs)):
+                    size = dot if step % 2 == 0 else dash
+                    start = edge + gap if direction == 1 else edge - gap - size
+                    end = start + size
+                    if end <= 0 or start >= len(ink):
+                        break
+                    matches = thin_runs[(thin_runs[:, 0] >= start - slack)
+                                        & (thin_runs[:, 1] <= end + slack)
+                                        & (thin_runs[:, 0] < end) & (thin_runs[:, 1] > start)]
+                    if len(matches):
+                        for a, b in matches:
+                            removed[a:b] = True
+                        misses = 0
+                    else:
+                        misses += 1
+                        if misses == 2:
+                            break
+                    edge = end if direction == 1 else start
+    return removed
 
 
 def _connected_centerline_pixels(mask: np.ndarray) -> np.ndarray:
@@ -272,11 +291,7 @@ def _connected_centerline_pixels(mask: np.ndarray) -> np.ndarray:
             continue
         # A perpendicular opening retains the full cross section of a wall, including
         # its boundary pixels. A radius test on individual pixels would shave those off.
-        walls = cv2.morphologyEx(
-            ink, cv2.MORPH_OPEN, np.ones((wall_width, 1), np.uint8),
-            borderType=cv2.BORDER_CONSTANT, borderValue=0,
-        )
-        thin = (ink > 0) & (walls == 0)
+        thin = (ink > 0) & ~_perpendicular_strokes(ink, wall_width)
         support = thin.sum(axis=1)
         # Use row groups to get one axis per thin stroke, independent of its pixel width.
         candidates = support >= max(12, .22 * span)
@@ -289,18 +304,13 @@ def _connected_centerline_pixels(mask: np.ndarray) -> np.ndarray:
                 continue
             row = start + int(np.argmax(support[start:stop]))
             runs = np.flatnonzero(np.diff(np.r_[0, ink[row], 0])).reshape(-1, 2)
-            lengths = runs[:, 1] - runs[:, 0]
-            # Require tails on opposing sides or interior dots between longer dashes.
-            # A uniform series of hidden dashes, even with clipped end dashes, cannot qualify.
+            # A continuous axis must extend beyond the silhouette on both
+            # ends. A single narrow protrusion is insufficient evidence.
             tail_min = max(3, wall_radius)
             tails = (runs[0, 0] <= left - tail_min and runs[-1, 1] >= right + tail_min
                      and thin[row, :max(0, left)].sum() >= tail_min
                      and thin[row, right:].sum() >= tail_min)
-            long = lengths >= max(8, 2 * wall_width)
-            dots = lengths <= min(wall_width, .35 * lengths.max())
-            dash_dot = (np.any(dots & (np.cumsum(long) > 0) & (np.cumsum(long[::-1])[::-1] > 0))
-                        and runs[-1, 1] - runs[0, 0] >= .45 * span)
-            if tails or dash_dot:
+            if tails:
                 drop[start:stop] |= thin[start:stop]
                 confirmed.append((start, stop))
         bands.append(confirmed)

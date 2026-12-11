@@ -11,9 +11,34 @@ import numpy as np
 from .legacy_contracts import candidate, result
 from .constructions import transversal, equilateral, point_plane_distance
 from .linear_geometry import EPS, vec, intersect_lines, plane, point_dict, unit
+from .operation_specs import EquilateralLabels, SegmentLengthTransfer, is_segment_length_transfer
 from .planar_geometry import plane_intersection, coplanar_completion
 
 METHODS = ("comprehensive", "change_of_planes")
+
+
+def segment_length_transfer(payload):
+    spec = SegmentLengthTransfer.parse(payload)
+    a, b = point_dict(payload, spec.reference)
+    origin, through = point_dict(payload, spec.ray)
+    length = float(np.linalg.norm(b - a))
+    if length <= EPS:
+        raise ValueError("reference_segment must have positive length")
+    target = origin + length * unit(through - origin)
+    points = {name: payload["points"][name] for name in sorted(spec.given)}
+    points[spec.target] = target
+    found = candidate(points, [(spec.ray[0], spec.target)])
+    found["projections"] = {view: found["projections"][view]
+                            for view in payload.get("target_views", found["projections"])}
+    for projection in found["projections"].values():
+        projection["point_roles"] = dict.fromkeys(spec.given, "given")
+    found["construction"] = {"projectors": [spec.target], "include_left": "left" in found["projections"]}
+    return result("solved", candidates=[found],
+                  steps=[{"id": "length", "action": "measure_true_length", "inputs": list(spec.reference),
+                          "length": length},
+                         {"id": "transfer", "action": "transfer_length_along_ray", "inputs": list(spec.ray),
+                          "outputs": {spec.target: target.tolist()}}],
+                  validation={"length_residual": abs(float(np.linalg.norm(target - origin)) - length)})
 
 
 def _equal_lines_candidate(a, b, c, d, intersection, payload):
@@ -132,12 +157,8 @@ def _fit_partial_equal_lines(payload, a, b, intersection, length):
 
 
 def _equilateral_in_vertical_plane(payload, method):
-    names = payload.get("base", ("A", "B"))
-    if len(names) != 2 or len(set(names)) != 2:
-        raise ValueError("A vertical-plane equilateral construction needs two distinct base endpoints")
-    target = payload.get("target_label", "C")
-    if target in names:
-        raise ValueError("The equilateral target must differ from the base endpoints")
+    spec = EquilateralLabels.parse(payload)
+    names, target = spec.base, spec.target
     a, b = point_dict(payload, names)
     edge = b-a
     direction = unit(edge)
@@ -256,6 +277,8 @@ def solve(operation, payload):
     try:
         if not isinstance(payload,dict):
             raise ValueError("payload must be an object")
+        if is_segment_length_transfer(operation, payload):
+            return segment_length_transfer(payload)
         operations={"line_through_point_transversal":transversal,"plane_intersection":plane_intersection,
                     "coplanar_completion":coplanar_completion,"equal_length_intersecting_lines":equal_length_intersecting_lines}
         if operation in operations:

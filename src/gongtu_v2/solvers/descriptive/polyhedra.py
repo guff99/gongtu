@@ -379,6 +379,25 @@ def stabilize_short_miter(miter):
     return miter
 
 
+def _classify_line_face(endpoints, face):
+    origin = face[0]
+    relative_face = [point - origin for point in face]
+    normal = _normal(relative_face)
+    distance_tol = 1e-7 * max(1., max(np.linalg.norm(point) for point in relative_face))
+    if any(abs(np.dot(normal, point)) > distance_tol for point in relative_face):
+        raise ValueError("Non-planar relation face")
+    a, b = endpoints
+    direction = b - a
+    length = np.linalg.norm(direction)
+    if length == 0:
+        raise ValueError("A relation line requires two distinct endpoints")
+    if all(abs(np.dot(normal, point - origin)) <= distance_tol for point in endpoints):
+        return "线在面内"
+    if abs(np.dot(normal, direction)) <= 1e-7 * length:
+        return "平行"
+    return "相交"
+
+
 def solve_polyhedron(payload):
     """Project the requested views and classify named features."""
     try:
@@ -423,6 +442,19 @@ def solve_polyhedron(payload):
                 text_entities.append((alias, slots, answer))
             for slot in slots:
                 text.setdefault(slot, set()).add(answer)
+        if relations := payload.get("classify_relations"):
+            face_loops = {frozenset(face): face for face in topology}
+            for item in relations:
+                line, face = item["vertices"], item["face"]
+                if len(face) < 3 or len(set(face)) != len(face):
+                    raise ValueError("A relation plane requires at least three distinct vertices")
+                loop = face_loops.get(frozenset(face), face)
+                answer = _classify_line_face([_vec(vertices[k]) for k in line],
+                                             [_vec(vertices[k]) for k in loop])
+                label = f"{''.join(line)} 与面 {''.join(face)}"
+                for slot in (*item["slots"], label):
+                    if slot:
+                        text.setdefault(slot, set()).add(answer)
         text = {slot: next(iter(terms)) for slot, terms in text.items() if len(terms) == 1}
         return result("solved", candidates=[{"points": {f"v{i}": p.tolist() for i, p in enumerate(points)},
                                              "projections": projections, "text": text,

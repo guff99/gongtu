@@ -2,7 +2,9 @@
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from math import isfinite, log10
+from itertools import pairwise
+from math import dist, isfinite, log10
+import re
 from typing import Any, Literal
 
 from gongtu_v2.adapters.grading_adapter import text_answer_entity, text_answer_terms
@@ -20,6 +22,7 @@ from gongtu_v2.contracts import (
 from gongtu_v2.utils.coords import (
     legacy_to_world_point,
     legacy_view_to_world_view,
+    project_world_point,
     world_to_legacy_point,
     world_view_to_legacy_view,
 )
@@ -34,6 +37,8 @@ from gongtu_v2.viewer.four_view_sheet import left_projectors
 _CONE = "cone_surface_projection"
 _POLYHEDRON = "polyhedron_projection"
 _ROUTE = "descriptive_geometry"
+_RELATION_LABEL = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2})\s*(?:与|與)\s*(?:平面|面)\s*([A-Za-z]{3,})(?![A-Za-z0-9])")
+_RELATION_SLOT = re.compile(r"relation_[0-9]+")
 
 
 def _bounded_constraints(payload):
@@ -321,6 +326,87 @@ def _polyhedron_steps(projections, frames):
                           for label, points in segments if points[0] != points[-1]]}]
 
 
+def _orthographic_traces(raw, frames):
+    construction = raw.get("construction")
+    if not construction:
+        return []
+    views = [view for view in ("front", "top") if view in frames]
+    traces = []
+
+    def add(view, purpose, label, endpoints):
+        if (all(isfinite(value) for point in endpoints for value in point)
+                and any(dist(start, end) > 1e-8 for start, end in pairwise(endpoints))):
+            traces.append(dict(view=view, coord_frame="problem_px", role="construction",
+                               purpose=purpose, world_point=label, points_px=[list(point) for point in endpoints]))
+
+    def project(view, point):
+        return frames[view].apply(*project_world_point(legacy_to_world_point(point), view))
+
+    try:
+        if len(views) == 2:
+            for name in construction["projectors"]:
+                point = raw["points"][name]
+                front, top = (project(view, point) for view in views)
+                add("paper", "length", name, [front, top])
+                if construction.get("include_left") and "left" in frames:
+                    left = project("left", point)
+                    for purpose, endpoints in left_projectors(front, top, left, (left[0], top[1])):
+                        add("paper", "depth" if purpose == "width" else purpose, name, endpoints)
+        for line in construction.get("lines", ()):
+            for view in views:
+                add(view, line["purpose"], line["label"], [project(view, point) for point in line["points"]])
+    except ValueError:
+        return []  # Projection at infinity or singular paper registration.
+    return traces
+
+
+def _mark_process_entities(step):
+    # Classroom geometry is retained for the lesson and its numeric checks.
+    if "entities" not in step:
+        return step
+    return {**step, "entities": [
+        {**entity, "role": "trace"} if entity.get("role") == "construction" else entity
+        for entity in step["entities"]
+    ]}
+
+
+def _polyhedron_classifications(data, text_slots):
+    """Recover relation requests from ordered extraction and named text slots."""
+    relations = []
+    classifications = []
+    vertex_labels = {name.casefold(): name for name in data.get("vertices", {})}
+
+    def add_named_relation(keys, description=None):
+        for label in (*keys, description):
+            pairs = _RELATION_LABEL.findall(label or "")
+            if len(pairs) == 1:
+                line, face = pairs[0]
+                relations.append({
+                    "vertices": [vertex_labels.get(name.casefold(), name) for name in line],
+                    "face": [vertex_labels.get(name.casefold(), name) for name in face],
+                    "slots": keys,
+                })
+                return True
+        return False
+
+    for index, item in enumerate(data.get("classify_relations", ())):
+        keys = tuple(key for key in (item.get("id"), item.get("fill_slot")) if key)
+        if not any(_RELATION_SLOT.fullmatch(key) for key in keys):
+            keys += (f"relation_{index}",)
+        relations.append({**item, "slots": keys})
+
+    for slot in text_slots:
+        if slot.kind == "text":
+            add_named_relation((slot.fill_slot, slot.id), slot.description or slot.object_id)
+
+    relation_slots = {key for item in relations for key in item["slots"] if key}
+    for item in data.get("classify", ()):
+        keys = (item.get("fill_slot"), item.get("id"))
+        if not add_named_relation(keys) and relation_slots.isdisjoint(keys):
+            classifications.append(item)
+    return {**data, "classify": classifications, "classify_relations": relations}
+
+
 def _classified_text_answers(raw, text_slots):
     answers = {slot: [answer] for slot, answer in raw.get("text", {}).items()}
     entities = {}
@@ -372,9 +458,14 @@ def solve_descriptive(
     Payload shapes follow the operation's kernel. Named spatial points and plane
     equations use the selected input frame, as do projected observations. A cone
     accepts flat ``origin``, ``length``, ``radius`` or nested ``cone`` with ``apex``.
+    A polyhedron accepts ``classify_relations`` in printed blank order, with
+    ``vertices`` (line endpoints), ``face`` (face vertices) and optional
+    ``id`` and ``fill_slot`` answer keys on each entry.
     Cone ``front_branch`` is observer-relative (+1 visible, -1 hidden). Render
     frames always map v2 view coordinates to pixels.
     Original-problem provenance enables audited classroom plans for method operations.
+    Coplanar completion accepts an optional ``auxiliary_line.length`` in input
+    coordinate units. Otherwise the line is sized from the plane's reference edges.
     """
     if input_frame not in ("world", "legacy"):
         return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason="Expected world or legacy input frame")
@@ -382,6 +473,8 @@ def solve_descriptive(
         return SolveResult(status=SolveStatus.INVALID_INPUT, route=_ROUTE, reason="Payload must be an object")
     try:
         data = _legacy_payload(operation, payload, world=input_frame == "world")
+        if operation == _POLYHEDRON:
+            data = _polyhedron_classifications(data, text_slots)
         outcome = _solve(operation, data)
         given = {}
         if operation == _POLYHEDRON and outcome["candidates"]:
@@ -436,7 +529,10 @@ def solve_descriptive(
                 projections[view] = known = _world_projection(view, projection)
                 for entity in (*known.points, *known.lines, *known.curves):
                     entity.role = "given"
-            candidate_steps = steps
+            candidate_steps, candidate_traces = steps, traces
+            if drawing := _orthographic_traces(raw, frames):
+                candidate_steps = [_mark_process_entities(step) for step in steps]
+                candidate_traces = [{**trace, "role": "trace"} for trace in traces] + drawing
             if given and (projectors := _polyhedron_steps(projections, frames)):
                 candidate_steps = projectors
             candidate_id = f"cand-{len(candidates) + 1}"
@@ -465,7 +561,7 @@ def solve_descriptive(
                 render_frames=frames,
                 text_answers=answers,
                 steps=candidate_steps,
-                traces=traces,
+                traces=candidate_traces,
                 source_mode=payload.get("source_mode", "proportional"),
                 assumptions=geometry.get("modeling_assumptions", []),
                 metrics=metrics,

@@ -420,6 +420,72 @@ def test_strip_isolated_centerline_preserves_hidden_dashes_and_guards_large_remo
     np.testing.assert_array_equal(_strip_centerlines(axis), axis)
 
 
+@pytest.mark.parametrize("transpose", [False, True])
+def test_local_chain_dot_axis_does_not_close_a_semicircular_notch(transpose):
+    arc = np.column_stack((
+        160 + 48 * np.cos(np.linspace(np.pi, 0, 81)),
+        180 - 48 * np.sin(np.linspace(np.pi, 0, 81)),
+    ))
+    outline = np.vstack(([(112, 180), (20, 180), (20, 20), (300, 20),
+                          (300, 180), (208, 180)], arc[::-1]))
+    if transpose:
+        outline = outline[:, ::-1]
+    projection = {"front": {"lines": [], "curves": [{"vertices": outline.tolist()}]}}
+    # A local centerline across the open notch spans only a third of the view.
+    mask = np.zeros((340, 340), np.uint8)
+    geometry = np.zeros_like(mask)
+    pixels = outline.copy()
+    pixels[:, 1] = 320 - pixels[:, 1]
+    cv2.polylines(geometry, [np.rint(pixels).astype(np.int32)], False, 255, 3)
+    for start, stop in ((102, 125), (130, 133), (138, 162), (167, 170),
+                        (175, 199), (204, 207), (212, 218)):
+        a, b = ((180, start), (180, stop)) if transpose else ((start, 180), (stop, 180))
+        cv2.line(mask, (a[0], 320 - a[1]), (b[0], 320 - b[1]), 255, 1)
+    mask |= geometry
+    loaded = LoadedViewLayout(layout_for([region("front", 0, 0, 340, 340)]),
+                              255 - mask, mask, mask, {})
+
+    report = verify_projections(projection, loaded, ["front"])
+
+    assert report.per_view["front"].outer_aligned, report.summary
+    assert report.passed, report.summary
+    np.testing.assert_array_equal(_strip_centerlines(mask), geometry)
+
+
+def test_short_hidden_dashes_with_clipped_ends_are_still_required():
+    outline = {"front": rectangle(0, 0, 160, 120)}
+    loaded = loaded_drawings(outline, {"front": frame(50, 180, 1, -1)})
+    # Equal-length hidden dashes, with short clipped marks at the start and end.
+    for y in (98, 106, 114, 122):
+        for a, b in ((52, 55), (60, 71), (76, 87), (92, 103), (108, 119),
+                     (124, 135), (140, 151), (156, 167), (172, 175)):
+            cv2.line(loaded.clean_binary_mask, (a, y), (b, y), 255, 1)
+    observed = loaded.clean_binary_mask
+
+    np.testing.assert_array_equal(_strip_centerlines(observed), observed)
+    report = verify_projections(outline, loaded, ["front"])
+    assert not report.passed
+    assert report.per_view["front"].recall_coverage < .85
+
+
+def test_thin_centered_rib_is_preserved_and_missing_boss_fails_outer_alignment():
+    outline = {"front": rectangle(0, 0, 160, 140)}
+    with_boss = {"front": {"lines": [
+        line(a, b) for a, b in zip(
+            [(0, 0), (160, 0), (160, 55), (186, 55), (186, 85), (160, 85), (160, 140), (0, 140)],
+            [(160, 0), (160, 55), (186, 55), (186, 85), (160, 85), (160, 140), (0, 140), (0, 0)],
+        )
+    ]}}
+    loaded = loaded_drawings(with_boss, {"front": frame(50, 220, 1, -1)}, thickness=3)
+    observed = loaded.clean_binary_mask
+    cv2.line(observed, (50, 150), (235, 150), 255, 1)
+
+    np.testing.assert_array_equal(_strip_centerlines(observed), observed)
+    report = verify_projections(outline, loaded, ["front"])
+    assert not report.passed
+    assert not report.per_view["front"].outer_aligned
+
+
 @pytest.mark.parametrize("partial_known", [False, True])
 def test_three_panel_comparison_board_with_aligned_ink_dashed_hlr_and_diff(tmp_path, partial_known):
     actual = {"front": frame(50, 200, 2, -2)}

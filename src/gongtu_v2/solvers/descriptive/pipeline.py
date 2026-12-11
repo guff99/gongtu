@@ -30,6 +30,7 @@ from gongtu_v2.vision.view_regions import LoadedViewLayout, _detect_miter_lines_
 from .bridge import _bounded_constraints, solve_descriptive
 from .calibration import _align_near_levels, _measure_printed_scale_bar_px
 from .cone_assembly import _cone_base_aspect, _cone_payload, _cone_polyline_specs, _cone_spec
+from .operation_specs import EquilateralLabels, SegmentLengthTransfer, has_equilateral_labels, is_segment_length_transfer
 from .point_line_plane import METHODS
 from .polyhedra import stabilize_short_miter
 from .prompts import _build_retry_feedback, _extraction_prompts
@@ -74,7 +75,8 @@ class _RequiredAnchors(BaseModel):
 class DescriptiveExtraction(BaseModel):
     operation: Literal[
         "line_through_point_transversal", "plane_intersection", "coplanar_completion",
-        "equal_length_intersecting_lines", "equilateral_in_plane", "point_plane_distance",
+        "equal_length_intersecting_lines", "segment_length_transfer", "equal_length_lines",
+        "equilateral_in_plane", "point_plane_distance",
         "polyhedron_projection", "cone_surface_projection",
     ]
     anchors: list[RawAnchor] = Field(min_length=1)
@@ -89,6 +91,8 @@ class DescriptiveExtraction(BaseModel):
 
     @model_validator(mode="after")
     def check_observations(self):
+        if is_segment_length_transfer(self.operation, self.constraints):
+            self.operation = "segment_length_transfer"
         ids = [anchor.id for anchor in self.anchors]
         if len(set(ids)) != len(ids):
             raise ValueError("Anchor ids must be unique")
@@ -104,12 +108,10 @@ class DescriptiveExtraction(BaseModel):
 def _required_labels(extraction):
     data, operation = extraction.constraints, extraction.operation
     labels = set()
-    if operation in {"line_through_point_transversal", "point_plane_distance", "equilateral_in_plane"}:
+    if operation in {"line_through_point_transversal", "point_plane_distance"}:
         labels.update("ABC")
     if operation == "point_plane_distance":
         labels.add(data.get("ray_origin_label", "K"))
-    if operation == "equilateral_in_plane" and data.get("plane_type") == "vertical":
-        labels = set(data.get("base", ["A", "B"]))
     if operation == "equal_length_intersecting_lines":
         labels.update("ABCD")
     for key in ("plane_points", "contour", "axis", "bounded_polygon"):
@@ -122,6 +124,10 @@ def _required_labels(extraction):
     for key in ("classify", "classify_planes", "classify_lines"):
         for item in data.get(key, []):
             labels.update(item.get("vertices", item.get("points", [])))
+    if operation == "polyhedron_projection":
+        for item in data.get("classify_relations", []):
+            labels.update(item["vertices"])
+            labels.update(item["face"])
     if operation == "cone_surface_projection":
         cone = _cone_spec(data)
         labels.update(ref for ref in (cone.apex, cone.base_center) if ref)
@@ -135,9 +141,11 @@ def _required_labels(extraction):
 
 def _fully_observed_labels(extraction):
     data, operation = extraction.constraints, extraction.operation
-    if operation == "equilateral_in_plane" and data.get("plane_type") == "vertical":
-        return set(data.get("base", ["A", "B"]))
-    if operation in {"line_through_point_transversal", "point_plane_distance", "equilateral_in_plane"}:
+    if operation == "segment_length_transfer":
+        return SegmentLengthTransfer.parse(data).given
+    if operation == "equilateral_in_plane":
+        return EquilateralLabels.parse(data).given
+    if operation in {"line_through_point_transversal", "point_plane_distance"}:
         return set("ABC")
     if operation == "equal_length_intersecting_lines":
         return set("AB")
@@ -555,6 +563,11 @@ def _assemble_payload(extraction, anchors, frames, decision, tolerance=12.0, mas
             data.pop("mm_per_unit", None)
     if operation in ("point_plane_distance", "equilateral_in_plane"):
         data = _construction_constraints(data, decision)
+    if operation == "segment_length_transfer" or (
+        operation == "equilateral_in_plane" and has_equilateral_labels(data) and data.get("plane_type") != "vertical"
+    ):
+        if decision.target_views:
+            data["target_views"] = decision.target_views
     if operation == "equal_length_intersecting_lines":
         for key in ("observed_points", "c_y", "c_z", "d_y", "d_z", "cd_x"):
             data.pop(key, None)
@@ -734,7 +747,7 @@ def _solve_panel(extraction, layout, loaded, decision, max_conflict_px, provenan
             fully_observed = set(fixed)
         else:
             fully_observed = _fully_observed_labels(extraction)
-        _RequiredAnchors.model_validate({"available": observed, "required": _required_labels(extraction),
+        _RequiredAnchors.model_validate({"available": observed, "required": _required_labels(extraction) | fully_observed,
                                          "fully_observed": fully_observed})
 
         fallback_points = {(a.view, a.label): a.snapped_px for a in report.adjusted_anchors

@@ -35,11 +35,15 @@ not estimated spatial coordinates. Use these fields where applicable:
   gives the ordered boundary labels, including points with only one observed view. Put only
   vertices printed in at least two views in plane_points. Use unobserved_projections for
   missing vertex projections, including inside partially printed views.
-- equal-length lines: label the endpoints A, B, C, D in each view where the endpoint itself
-  is printed. A projected line extension or inferred location is not endpoint evidence.
-  Supply unobserved_projections for missing endpoint/view pairs, even within a partial view.
+- segment_length_transfer: when transferring the length of a given segment onto a ray,
+  supply reference_segment (two endpoint labels), ray (origin and through-point labels in order),
+  and target_label (the unprinted point to construct on the ray). Report only printed anchors.
+- equal_length_intersecting_lines: for completing the legacy horizontal AB and profile CD,
+  label each printed endpoint and list missing endpoint/view pairs in unobserved_projections.
 - equilateral and point-plane distance: use method or methods with "comprehensive" and/or
-  "change_of_planes" as requested. Label the printed plane vertices.
+  "change_of_planes" as requested. For an equilateral triangle in a given plane, list the
+  three given plane_points, the two base endpoint labels, and the unprinted target_label.
+  Use same_side_as for the given off-base point when the problem selects that side.
   If the equilateral triangle is constructed on a given edge in a stated vertical
   plane and the third vertex is the answer, use plane_type "vertical", base ["A","B"], and
   target_label "C". Use height_branch "above" or "below" only if specified.
@@ -50,7 +54,13 @@ not estimated spatial coordinates. Use these fields where applicable:
   report it as scale_evidence: {{"label_mm": value}}. Leave the field out if the label is missing.
   The local solver measures the tick spacing and computes mm_per_unit.
 - polyhedron: faces is a list of ordered vertex-label lists. classify_planes and classify_lines
-  are arrays of objects with id (requested fill slot) and vertices (ordered vertex labels).
+  are for classifications relative to the projection planes. Each object has id (requested
+  fill slot) and vertices (ordered vertex labels). For blanks comparing a line to a named
+  face (e.g. AB 与面 ABC), use classify_relations with vertices (the two line endpoints),
+  face (the vertices naming the face), and fill_slot (the printed label without blank marks).
+  Read these relation blanks from the original image in printed order, top to bottom and
+  left to right within each row. The solver assigns relation_0, relation_1, etc. in that order.
+  Copy an explicit relation ID into id when the problem supplies one.
 - cone: cone has apex and base_center anchor labels (or axis as the two labels in order)
   and optionally radius or length in nominal drawing units. Prefer an observed base circle
   or one or more rim point labels (cone.rim) for radius.
@@ -76,7 +86,8 @@ def _build_retry_feedback(
         feedback.append("Missing required anchors: " + ", ".join(dict.fromkeys(missing))
                         + ". Locate and report the exact printed projection of each missing anchor in both required views.")
         if operation == "equilateral_in_plane":
-            feedback.append("For an unprinted third vertex in a vertical plane, use the vertical base-edge schema.")
+            feedback.append("Check that plane_points and base refer to printed points and target_label names "
+                            "the vertex to construct. For a stated vertical plane defined by the base, use plane_type vertical.")
     if operation == "coplanar_completion" or "outside plane_points" in message:
         feedback.append("Include all remaining contour and notch vertices printed in only one view. Add them "
                         "to contour and list their unprinted views in unobserved_projections.")

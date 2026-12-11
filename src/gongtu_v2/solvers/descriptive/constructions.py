@@ -6,6 +6,7 @@ import numpy as np
 
 from .legacy_contracts import candidate, result
 from .linear_geometry import EPS, vec, unit, plane, intersect_lines, point_dict
+from .operation_specs import EquilateralLabels, has_equilateral_labels
 
 
 def transversal(payload):
@@ -39,7 +40,9 @@ def transversal(payload):
     transversal_edge = (ordered[0], ordered[-1])
     residual = max(float(abs(n @ (e-a))), float(np.linalg.norm(np.cross(d-a, unit(u)))),
                    float(np.linalg.norm(np.cross(d-c, unit(e-c)))))
-    return result("solved", candidates=[candidate(points, [transversal_edge])],
+    found = candidate(points, [transversal_edge])
+    found["construction"] = {"projectors": ["D"]}
+    return result("solved", candidates=[found],
                   steps=[{"id": "plane", "action": "construct_plane_through_AB_and_C", "inputs": ["A", "B", "C"]},
                          {"id": "axis_hit", "action": "intersect_plane_with_axis", "outputs": {"E": e.tolist()}},
                          {"id": "join", "action": "join_C_E_and_intersect_AB", "outputs": {"D": d.tolist()}}],
@@ -49,54 +52,73 @@ def transversal(payload):
 
 
 def equilateral(payload, method):
-    a, b, c = point_dict(payload, ("A", "B", "C"))
-    _, normal = plane([a, b, c])
-    u = unit(c-a); v = unit(np.cross(normal, u)); length = float(np.linalg.norm(c-a))
-    midpoint = (a+c)/2
+    spec = EquilateralLabels.parse(payload)
+    explicit_labels = has_equilateral_labels(payload)
+    points = {name: vec(payload["points"][name]) for name in sorted(spec.given)}
+    plane_origin, normal = plane([points[name] for name in spec.plane])
+    a, b = (points[name] for name in spec.base)
+    length = float(np.linalg.norm(b - a))
+    u = unit(b - a)
+    v = unit(np.cross(normal, u))
+    midpoint = (a + b) / 2
+    if any(abs(float(normal @ (point - plane_origin))) > EPS * max(1., length) for point in points.values()):
+        raise ValueError("The base and side reference must lie in the given plane")
+    signs = (-1, 1)
+    if spec.same_side_as:
+        side = float((points[spec.same_side_as] - midpoint) @ v)
+        if abs(side) <= EPS:
+            raise ValueError("The side reference lies on the base line")
+        signs = (1,) if side > 0 else (-1,)
     candidates, construction_points = [], []
-    for sign in (-1, 1):
+    basis = np.column_stack((u, v, normal))
+    for sign in signs:
         if method == "comprehensive":
             # Intersection of the equal-radius circles in the given plane.
-            height = math.sqrt(length**2-(length/2)**2)
-            d = midpoint + sign*height*v
+            height = math.sqrt(length**2 - (length / 2)**2)
+            vertex = midpoint + sign * height * v
         else:
             # Change to an orthonormal plane coordinate system, construct in true
             # shape, then explicitly apply the inverse basis transformation.
-            local = np.array([length/2, sign*math.sqrt(3)*length/2, 0.])
-            d = a + np.column_stack((u, v, normal)) @ local
-        cand = candidate({"A": a, "B": b, "C": c, "D": d},
-                         [("A", "C"), ("C", "D"), ("D", "A")])
-        # Base edge A-C is already printed in the problem drawing; only C-D and D-A are newly constructed.
+            local = np.array([length / 2, sign * math.sqrt(3) * length / 2, 0.])
+            vertex = a + basis @ local
+        start, end = spec.base
+        cand = candidate({**points, spec.target: vertex},
+                         [spec.base, (end, spec.target), (spec.target, start)])
+        if explicit_labels:
+            cand["projections"] = {view: cand["projections"][view]
+                                   for view in payload.get("target_views", ("front", "top"))}
+            cand["construction"] = {"projectors": [spec.target]}
         for proj in cand["projections"].values():
-            if proj.get("lines"):
-                proj["lines"][0]["role"] = "context"
+            proj["lines"][0]["role"] = "context"
+            if explicit_labels:
+                proj["point_roles"] = dict.fromkeys(spec.given, "given")
         candidates.append(cand)
-        construction_points.append(d.tolist())
+        construction_points.append(vertex.tolist())
     if method == "comprehensive":
-        steps = [{"id": "r", "action": "take_true_length_AC", "value": length},
+        steps = [{"id": "r", "action": "take_true_length_of_base", "inputs": list(spec.base), "value": length},
                  {"id": "circles", "action": "intersect_equal_radius_circles_in_plane",
-                  "centers": [a.tolist(), c.tolist()], "radius": length},
-                 {"id": "branches", "action": "retain_both_circle_intersections", "points": construction_points}]
+                  "centers": [a.tolist(), b.tolist()], "radius": length},
+                 {"id": "branches", "action": "retain_allowed_circle_intersections", "points": construction_points}]
         traces = [{"kind": "circle_3d", "center": p.tolist(), "normal": normal.tolist(), "radius": length}
-                  for p in (a, c)]
+                  for p in (a, b)]
     else:
-        basis = np.column_stack((u, v, normal))
-        steps = [{"id": "frame", "action": "replace_projection_plane_with_ABC_true_shape",
-                  "origin": a.tolist(), "basis_columns": basis.tolist()},
+        steps = [{"id": "frame", "action": "replace_projection_plane_with_true_shape",
+                  "inputs": list(spec.plane), "origin": a.tolist(), "basis_columns": basis.tolist()},
                  {"id": "transform", "action": "transform_anchors_to_new_plane",
-                  "A_new": [0., 0., 0.], "C_new": [length, 0., 0.], "B_new": (basis.T @ (b-a)).tolist()},
+                  "local_points": {name: (basis.T @ (point - a)).tolist() for name, point in points.items()}},
                  {"id": "construct", "action": "construct_equilateral_in_true_shape",
-                  "D_new": [[length/2, s*math.sqrt(3)*length/2, 0.] for s in (-1, 1)]},
-                 {"id": "return", "action": "inverse_plane_transform", "D": construction_points}]
+                  "target_label": spec.target,
+                  "local_points": [[length / 2, s * math.sqrt(3) * length / 2, 0.] for s in signs]},
+                 {"id": "return", "action": "inverse_plane_transform", "points": construction_points}]
         traces = [{"kind": "projection_frame", "origin": a.tolist(), "basis_columns": basis.tolist()},
                   *[{"kind": "line", "points": [midpoint.tolist(), p]} for p in construction_points]]
     residuals = []
     for cand in candidates:
-        d = vec(cand["points"]["D"])
-        residuals.extend([abs(float(normal @ (d-a))), abs(float(np.linalg.norm(d-a))-length),
-                          abs(float(np.linalg.norm(d-c))-length)])
-    return result("ambiguous", candidates=candidates, steps=steps, traces=traces,
-                  reason="two plane-symmetric equilateral branches; no branch constraint supplied",
+        vertex = vec(cand["points"][spec.target])
+        residuals.extend([abs(float(normal @ (vertex - a))), abs(float(np.linalg.norm(vertex - a)) - length),
+                          abs(float(np.linalg.norm(vertex - b)) - length)])
+    return result("solved" if spec.same_side_as else "ambiguous", candidates=candidates, steps=steps, traces=traces,
+                  reason="" if spec.same_side_as else "two plane-symmetric equilateral branches; no branch constraint supplied",
                   validation={"max_residual": max(residuals), "side_length": length, "method": method})
 
 

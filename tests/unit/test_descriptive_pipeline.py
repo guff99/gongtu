@@ -1,4 +1,5 @@
 from io import BytesIO
+from math import sqrt
 from unittest.mock import create_autospec
 
 import cv2
@@ -58,7 +59,7 @@ class Drawing:
         client.call_vision_json.return_value = (None if missing_response else
                                                LLMResponse(text="", parsed_json=extracted, record=record))
         result, calls = solve_descriptive_problem(image.getvalue(), loaded, decision, client)
-        assert client.call_vision_json.call_count == expected_attempts
+        assert client.call_vision_json.call_count == expected_attempts, result.reason
         for call in client.call_vision_json.call_args_list:
             request = call.kwargs
             assert request["stage"] == "descriptive_anchors" and request["tier"] == "fast"
@@ -81,6 +82,53 @@ def uv(candidate, view, label):
 
 def xyz(candidate, label):
     return recover_world_point({view: uv(candidate, view, label) for view in candidate.projections})
+
+
+@pytest.mark.parametrize(("operation", "constraints", "points", "views", "target", "expected"), [
+    ("equal_length_intersecting_lines", {
+        "reference_segment": ["B", "A"], "target_segment": ["B", "C"],
+        "ray_origin_label": "B", "ray_through_label": "D",
+    }, {"A": (-150, -20, 40), "B": (-120, -60, 40), "D": (-60, -60, 120)},
+     ("front", "top", "left"), "C", (-90, -60, 80)),
+    ("equilateral_in_plane", {
+        "plane_points": ["A", "B", "D"], "base": ["A", "B"], "target_label": "C",
+        "same_side_as": "D", "method": "comprehensive",
+    }, {"A": (-150, -60, 40), "B": (-90, -60, 40), "D": (-115, -36, 72)},
+     ("front", "top"), "C", (-120, -60 + 18 * sqrt(3), 40 + 24 * sqrt(3))),
+    ("equilateral_in_plane", {
+        "plane_points": ["A", "B", "C"], "base": ["A", "B"], "target_label": "K",
+        "same_side_as": "C", "method": "change_of_planes",
+    }, {"A": (-150, -60, 40), "B": (-90, -60, 40), "C": (-115, -36, 72)},
+     ("front", "top"), "K", (-120, -60 + 18 * sqrt(3), 40 + 24 * sqrt(3))),
+])
+@pytest.mark.parametrize("observation", ["complete", "missing", "one_view"])
+def test_construction_uses_the_given_labels(operation, constraints, points, views, target, expected, observation):
+    drawing = Drawing()
+    given = next(reversed(points))
+    for label, point in points.items():
+        if label != given or observation == "complete":
+            drawing.point(label, point, views=views)
+        elif observation == "one_view":
+            drawing.point(label, point, views=views[:1])
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, given_views=list(views),
+                             target_views=list(views), partial_known_views=list(views))
+    result = drawing.solve(operation, constraints, decision=decision,
+                           expected_attempts=1 if observation == "complete" else 2)
+
+    if observation != "complete":
+        assert result.status == SolveStatus.INVALID_INPUT
+        missing = given if observation == "missing" else f"{given} (needs two observed views)"
+        assert result.validation["missing_required_anchors"] == [missing]
+        assert not result.candidates
+        return
+
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert set(candidate.projections) == set(views)
+    for view in views:
+        projection = candidate.projections[view]
+        assert {point.label for point in projection.points if point.role == "answer"} == {target}
+        assert uv(candidate, view, target) == pytest.approx(project_world_point(expected, view))
 
 
 def test_transversal_snaps_and_aligns_subpixel_observations():
@@ -140,6 +188,45 @@ def test_tetrahedron_projects_missing_left_view_and_answers_five_blanks():
         "base": ["水平面"], "slant": ["一般位置平面"], "base_edge": ["水平线"],
         "slant_edge": ["一般位置直线"], "other_slant": ["一般位置直线"],
     }
+
+
+@pytest.mark.parametrize("ordered_extraction", [True, False])
+def test_polyhedron_binds_relation_blanks_independently_of_router_order(ordered_extraction):
+    drawing = Drawing()
+    for label, point in {"A": (-150, -30, 35), "B": (-100, -35, 35),
+                         "C": (-130, -74, 35), "D": (-140, -60, 95)}.items():
+        drawing.point(label, point)
+    decision = RouteDecision(route="descriptive_geometry", confidence=1, given_views=["front", "top"],
+                             target_views=["left"], subtask_specs=[
+        SubtaskSpec(id="s3" if ordered_extraction else "relation_1", kind="text",
+                    fill_slot="AD 与面 ABC ____"),
+        SubtaskSpec(id="s2" if ordered_extraction else "relation_0", kind="text",
+                    description="填写直线AB与平面ABC的位置关系。"),
+        SubtaskSpec(id="s4", kind="text", fill_slot="line_BD", object_id="BD"),
+    ])
+    constraints = {
+        "faces": [list(face) for face in ("ABC", "ABD", "BCD", "CAD")],
+        "classify_lines": [
+            {"id": "AD 与面 ABC", "vertices": list("AD")},
+            {"id": "line_BD", "vertices": list("BD")},
+        ],
+    }
+    if ordered_extraction:
+        constraints["classify_relations"] = [
+            {"vertices": list("AB"), "face": list("ABC"), "fill_slot": "AB 与面 ABC"},
+            {"vertices": list("AD"), "face": list("ABC"), "fill_slot": "AD 与面 ABC"},
+        ]
+    result = drawing.solve("polyhedron_projection", constraints, decision=decision)
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    expected = {
+        "relation_0": ["线在面内"], "AB 与面 ABC": ["线在面内"],
+        "relation_1": ["相交"], "AD 与面 ABC": ["相交"], "AD 与面 ABC ____": ["相交"],
+        "s4": ["一般位置直线"], "line_BD": ["一般位置直线"],
+    }
+    if ordered_extraction:
+        expected.update(s2=["线在面内"], s3=["相交"])
+    assert candidate.text_answers == expected
 
 
 def test_distance_without_scale_keeps_symbolic_methods():

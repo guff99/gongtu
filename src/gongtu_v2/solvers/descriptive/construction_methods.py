@@ -13,6 +13,7 @@ import numpy as np
 
 from .legacy_contracts import VIEW_AXES, VIEW_DEPTH, finite_point, project_point
 from .linear_geometry import intersect_lines, plane as fit_plane, polygon_contains
+from .operation_specs import has_equilateral_labels, is_segment_length_transfer
 
 METHODS=("comprehensive","change_of_planes")
 
@@ -1102,10 +1103,12 @@ def build_coplanar_completion(payload,outcome,frames,provenance):
 def build_method_steps(operation,payload,outcome,frames,provenance):
     """Dispatch descriptive-geometry point/line/plane construction builders."""
     if operation=="equilateral_in_plane":
-        return build_equilateral(payload,outcome,frames,provenance)
+        if not has_equilateral_labels(payload):
+            return build_equilateral(payload,outcome,frames,provenance)
+        return None  # Label-driven results already supply their method steps and projectors.
     if operation=="point_plane_distance":
         return build_point_plane_distance(payload,outcome,frames,provenance)
-    if operation=="equal_length_intersecting_lines":
+    if operation=="equal_length_intersecting_lines" and not is_segment_length_transfer(operation, payload):
         return build_equal_length_intersecting_lines(payload,outcome,frames,provenance)
     if operation=="plane_intersection":
         return build_plane_intersection(payload,outcome,frames,provenance)

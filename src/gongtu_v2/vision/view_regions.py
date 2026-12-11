@@ -450,7 +450,7 @@ def candidate_regions(groups, unit, rows, columns, text):
     return sorted(regions, key=lambda r: (r["bounds"][1], r["bounds"][0])), crossings
 
 
-def assign_views(regions, crossings, unit, rows, first_angle):
+def assign_views(regions, crossings, unit, rows, first_angle, fold):
     for item in regions:
         item.update(view="unknown", group_id=None, reason="insufficient_orientation_evidence")
     if not first_angle:
@@ -538,6 +538,17 @@ def assign_views(regions, crossings, unit, rows, first_angle):
             item["evidence"].append("aligned_with_missing_front_center_axes")
         targets.append({"bounds": box, "ink_status": "absent", "is_target": True, "view": "front",
                         "group_id": f"g{group}", "reason": None, "evidence": ["center_axes_only"]})
+
+    if fold is not None and len(regions) == 2 and all(
+            item["reason"] == "insufficient_orientation_evidence" and item["ink_status"] == "present"
+            for item in regions):
+        x, y = fold
+        side, top = regions  # Regions are sorted from top to bottom.
+        a, b = side["bounds"], top["bounds"]
+        if a[0] >= x and a[3] <= y and b[2] <= x and b[1] >= y:
+            for item, role in ((side, "left"), (top, "top")):
+                item.update(view=role, group_id="g1", reason=None)
+                item["evidence"].append("missing_front_fold_quadrants")
     return targets
 
 
@@ -594,6 +605,126 @@ def _ink_mask(gray: np.ndarray) -> np.ndarray:
     return mask
 
 
+def _recover_scanned_fold(gray, mask):
+    """Find guides on a rectified raster and transfer their ink to source pixels."""
+    from io import BytesIO
+
+    from gongtu_v2.vision.deskew import deskew_drawing
+
+    encoded = BytesIO()
+    Image.fromarray(gray).save(encoded, format="PNG")
+    rectified = deskew_drawing(encoded.getvalue())
+    h, w = rectified.gray.shape
+    rw, rh = _working_size(w, h)
+    raster = rectified.gray
+    if rectified.rect_kind == "homography":
+        # Keep the source frame in this probe so removed ink can be projected
+        # back to the input mask along with the removed guides.
+        forward = np.asarray(rectified.m_rect_3x3).reshape(3, 3)
+        raster = cv2.warpPerspective(gray, forward, (w, h), borderValue=255)
+    probe = _ink_mask(cv2.resize(raster, (rw, rh), interpolation=cv2.INTER_AREA))
+    unit = min(rw, rh)
+    rim = max(5, round(.012 * unit))
+    framed = all(band.any(axis=axis).mean() >= .85 for band, axis in (
+        (probe[:rim], 0), (probe[-rim:], 0), (probe[:, :rim], 1), (probe[:, -rim:], 1),
+    ))
+    if not rectified.applied and not framed:
+        return None
+    inner = probe.copy()
+    if framed:
+        # A page frame can connect to OX and trigger the object-corner guard.
+        inner[:rim] = inner[-rim:] = inner[:, :rim] = inner[:, -rim:] = 0
+    isolated, rows, columns = separate_guides(inner, unit)
+    miters = _detect_miter_lines_45(255 - inner, rows, columns)
+    if len(miters) != 1:
+        return None
+    miter, = miters
+    removed = cv2.subtract(probe, isolated)
+    p1, p2 = (tuple(round(v) for v in point) for point in (miter.p1, miter.p2))
+    cv2.line(removed, p1, p2, 255, max(5, round(.006 * unit)))
+
+    to_source = np.asarray(rectified.m_inv_3x3).reshape(3, 3) @ np.diag([w / rw, h / rh, 1.])
+    sh, sw = gray.shape
+    mh, mw = mask.shape
+    to_working = np.diag([mw / sw, mh / sh, 1.]) @ to_source
+    removed = cv2.warpPerspective(removed, to_working, (mw, mh), flags=cv2.INTER_NEAREST)
+    fringe = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    isolated = cv2.bitwise_and(mask, cv2.bitwise_not(cv2.dilate(removed, fringe)))
+    points = np.array([[(miter.x_oz, miter.y_ox), miter.p1, miter.p2]])
+    (x, y), start, end = cv2.perspectiveTransform(points, to_source)[0]
+    if end[0] <= start[0]:
+        return None
+    source_miter = MiterLine45(x_oz=x, y_ox=y, p1=tuple(start), p2=tuple(end),
+                               slope=(end[1] - start[1]) / (end[0] - start[0]))
+    return isolated, [round(y * mh / sh)], [round(x * mw / sw)], [source_miter]
+
+
+def _group_regions(work, unit, rows, columns, filter_text, isolate_guides):
+    items, text = components(work, unit, filter_text)
+    if filter_text:
+        items, text = recover_dashed_corners(work, items, text, unit)
+    groups, merges = connect(items, unit, rows if isolate_guides else [], columns if isolate_guides else [])
+    regions, crossings = candidate_regions(groups, unit, rows, columns, text if filter_text else [])
+    split_notes = []
+    pieces = []
+    for index, region in enumerate(regions):
+        region_id = f"r{index + 1:02}"
+        bounds = region["bounds"]
+        members = region.pop("members")
+        if not members:
+            pieces.append(region)
+            continue
+        bounds, note = split_region(work, bounds, unit, members, merges, rows + columns)
+        note["region_id"] = region_id
+        split_notes.append(note)
+        if note["reason"] is None:
+            for half in (note["upper_bounds"], note["lower_bounds"]):
+                piece = dict(region)
+                piece["evidence"] = region["evidence"] + ["split_along_shared_view_boundary"]
+                piece["bounds"] = half
+                piece["split_parent_id"] = region_id
+                pieces.append(piece)
+            continue
+        region["bounds"] = bounds
+        pieces.append(region)
+    return pieces, crossings, split_notes, text
+
+
+def _exclude_interior_geometry(mask, regions, text):
+    """Protect drawing ink enclosed by an outline after tentative glyph removal."""
+    outlines = mask.copy()
+    for x, y, right, bottom in text:
+        outlines[y:bottom, x:right] = 0
+    geometry = set()
+    for region in regions:
+        if region["ink_status"] != "present":
+            continue
+        a, b, c, d = region["bounds"]
+        interior = [box for box in text if a < box[0] and b < box[1] and c > box[2] and d > box[3]]
+        if not interior:
+            continue
+        patch = outlines[b:d, a:c]
+        contours, _ = cv2.findContours(patch, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        enclosed = cv2.drawContours(np.zeros_like(patch), contours, -1, 255, cv2.FILLED)
+        fold_pair = "missing_front_fold_quadrants" in region["evidence"]
+        for box in interior:
+            x, y, right, bottom = box
+            if not enclosed[y-b:bottom-b, x-a:right-a].all():
+                continue
+            if fold_pair:
+                geometry.add(box)
+                continue
+            # Annotated views can have point labels inside the outline. A
+            # hole that fills much of its component box is itself geometry.
+            contours, hierarchy = cv2.findContours(mask[y:bottom, x:right], cv2.RETR_CCOMP,
+                                                    cv2.CHAIN_APPROX_SIMPLE)
+            if hierarchy is not None and any(
+                    parent != -1 and cv2.contourArea(contour) >= .35 * (right-x) * (bottom-y)
+                    for contour, (_, _, _, parent) in zip(contours, hierarchy[0])):
+                geometry.add(box)
+    return [box for box in text if box not in geometry]
+
+
 def recognize_views(
     source: str | Path | np.ndarray, *, first_angle: bool = True, filter_text: bool = True,
     isolate_guides: bool = True, debug_dir: str | Path | None = None,
@@ -627,36 +758,35 @@ def recognize_views(
     unit = min(rw, rh)
     isolated, rows, columns = separate_guides(mask, unit)
     work = isolated if isolate_guides else mask
-    items, text = components(work, unit, filter_text)
-    if filter_text:
-        items, text = recover_dashed_corners(work, items, text, unit)
-    groups, merges = connect(items, unit, rows if isolate_guides else [], columns if isolate_guides else [])
-    regions, crossings = candidate_regions(groups, unit, rows, columns, text if filter_text else [])
-    split_notes = []
-    pieces = []
-    for index, region in enumerate(regions):
-        region_id = f"r{index + 1:02}"
-        bounds = region.pop("bounds")
-        members = region.pop("members")
-        if not members:
-            region["bounds"] = bounds
-            pieces.append(region)
-            continue
-        bounds, note = split_region(work, bounds, unit, members, merges, rows + columns)
-        note["region_id"] = region_id
-        split_notes.append(note)
-        if note["reason"] is None:
-            for half in (note["upper_bounds"], note["lower_bounds"]):
-                piece = dict(region)
-                piece["evidence"] = region["evidence"] + ["split_along_shared_view_boundary"]
-                piece["bounds"] = half
-                piece["split_parent_id"] = region_id
-                pieces.append(piece)
-            continue
-        region["bounds"] = bounds
-        pieces.append(region)
-    regions = pieces
-    targets = assign_views(regions, crossings, unit, rows, first_angle)
+    guide_y = [round(y * h / rh) for y in rows]
+    guide_x = [round(x * w / rw) for x in columns]
+    miters = _detect_miter_lines_45(gray, guide_y, guide_x)
+    fold = None
+    if len(miters) == 1:
+        miter, = miters
+        fold = (round(miter.x_oz * rw / w), round(miter.y_ox * rh / h))
+    elif len(rows) == len(columns) == 1:
+        fold = (columns[0], rows[0])
+    regions, crossings, split_notes, text = _group_regions(work, unit, rows, columns, filter_text, isolate_guides)
+    targets = assign_views(regions, crossings, unit, rows, first_angle, fold)
+    if first_angle and isolate_guides and not miters and all(r["view"] == "unknown" for r in regions):
+        recovered = _recover_scanned_fold(gray, mask)
+        if recovered is not None:
+            scan_ink, scan_rows, scan_columns, scan_miters = recovered
+            scan_regions, scan_crossings, scan_notes, scan_text = _group_regions(
+                scan_ink, unit, scan_rows, scan_columns, filter_text, isolate_guides,
+            )
+            scan_fold = (scan_columns[0], scan_rows[0])
+            assign_views(scan_regions, scan_crossings, unit, scan_rows, first_angle, scan_fold)
+            if any("missing_front_fold_quadrants" in r["evidence"] for r in scan_regions):
+                work = isolated = scan_ink
+                regions, split_notes, text = scan_regions, scan_notes, scan_text
+                miters = scan_miters
+                guide_y = [round(miters[0].y_ox)]
+                guide_x = [round(miters[0].x_oz)]
+
+    if filter_text and text:
+        text = _exclude_interior_geometry(work, regions, text)
     pad = max(1, round(unit * .003))
 
     def original(box, padding=0) -> BBox:
@@ -680,10 +810,7 @@ def recognize_views(
         target_box = original(item.pop("bounds"))
         view_regions.append(ViewRegion(id=f"r{i:02}", target_box=target_box, **item))
 
-    guide_y = [round(y * h / rh) for y in rows]
-    guide_x = [round(x * w / rw) for x in columns]
     text_boxes = [original(box) for box in text]
-    miters = _detect_miter_lines_45(gray, guide_y, guide_x)
     evidence = LayoutEvidence(
         horizontal_guides_y=guide_y, vertical_guides_x=guide_x, miter_lines_45=miters,
         text_boxes=text_boxes, text_component_count=len(text_boxes),

@@ -204,9 +204,11 @@ def test_q01_replay_builds_all_canonical_answers_and_submissions():
     result = replay(fixture)
     candidate, = result.candidates
     aliases = ("plane_ABC", "plane_SAB", "plane_SAC", "line_SC", "line_BC")
-    assert set(aliases) <= candidate.text_answers.keys()
+    terms = ("水平面", "一般位置平面", "一般位置平面", "一般位置直线", "水平线")
+    for n, (alias, term) in enumerate(zip(aliases, terms, strict=True), 2):
+        assert candidate.text_answers[alias] == candidate.text_answers[str(n)] == [term]
     expected = {f"q01-{n}": {"terms": [term]} for n, term in enumerate(
-        ("水平面", "一般位置平面", "一般位置平面", "一般位置直线", "水平线"), 2)}
+        terms, 2)}
     spec = {"task_id": "q01", "subtasks": slots}
     assert build_subtask_answers(spec, result) == [expected]
 

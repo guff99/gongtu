@@ -1,9 +1,10 @@
 from copy import deepcopy
-from math import cos, dist, radians, sin
+from math import cos, dist, radians, sin, sqrt
 
 import pytest
 
 from gongtu_v2.contracts import RenderFrame, SolveResult, SolveStatus
+from gongtu_v2.eval.scorer import grade_candidate
 from gongtu_v2.solvers.descriptive import solve_descriptive
 from gongtu_v2.solvers.descriptive.construction_planner import validate_steps
 from gongtu_v2.solvers.descriptive.polyhedra import classify_line, classify_plane
@@ -135,6 +136,51 @@ def test_coplanar_completion_accepts_first_angle_observations():
     assert {line.role for line in candidate.projections["front"].lines} == {"context", "answer"}
 
 
+@pytest.mark.parametrize(
+    ("operation", "payload", "strokes"),
+    [
+        (
+            "line_through_point_transversal",
+            {"points": {"A": (0, -8, 6), "B": (8, -12, 6), "C": (6, -15, 9)}},
+            [((28, 88), (28, 120))],
+        ),
+        (
+            "coplanar_completion",
+            {
+                "anchors": {"A": (0, -6, 4), "B": (24, -18, 4), "C": (24, -30, 20)},
+                "projections": {"P": {"front": (6, 16)}},
+                "contour": ["A", "B", "C", "P"],
+                "auxiliary_line": {"length": sqrt(720)},
+            },
+            [((32, 68), (32, 136)), ((32, 68), (80, 68)), ((32, 136), (80, 160))],
+        ),
+        (
+            "coplanar_completion",
+            {
+                "anchors": {"A": (0, -6, 4), "B": (24, -18, 4), "C": (24, -30, 20)},
+                "projections": {"P": {"top": (6, -18)}},
+                "contour": ["A", "B", "C", "P"],
+                "auxiliary_line": {"length": sqrt(832)},
+            },
+            [((32, 68), (32, 136)), ((32, 68), (80, 100)), ((32, 136), (80, 136))],
+        ),
+    ],
+    ids=["transversal", "coplanar-horizontal", "coplanar-frontal"],
+)
+def test_construction_slot_grades_only_orthographic_strokes(operation, payload, strokes):
+    frames = dict.fromkeys(("front", "top"), make_standard_frame((20, 100), 2))
+    result = solve_descriptive(operation, payload, render_frames=frames, provenance=PROVENANCE)
+    assert result.status == SolveStatus.SOLVED
+    candidate, = result.candidates
+    assert result.validation["construction_plan"]["status"] == "constructed"
+    task = {"subtasks": [{"id": "construction", "kind": "construction_trace"}]}
+    truth = {"construction_traces": [{"points_px": vertices} for vertices in strokes]}
+    grade, = grade_candidate(task, truth, candidate, profile="blind_100_v2")
+    assert grade["passed"], grade
+    assert grade["score"] == 1.0
+    assert grade["points"] == {"expected": 0, "matched": 0, "extra": 0}
+
+
 def test_equal_length_intersecting_lines_world_depth_constraints():
     payload = {"points": {"A": (0, 2.5, 2), "B": (5, 2.5, 2)}, "cd_x": 2, "c_z": 0, "d_y": 4}
     free = solve_descriptive("equal_length_intersecting_lines", payload)
@@ -250,6 +296,29 @@ def test_named_polyhedron_projection_and_chinese_classifications():
     assert {line.kind for line in candidate.projections["left"].lines} == {"solid", "dashed"}
     assert classify_line((0, -2, 0)) == "正垂线"
     assert classify_plane([(0, 0, 0), (1, 0, 0), (0, 0, 1)]) == "正平面"
+
+
+def test_polyhedron_classifies_lines_against_the_named_face_plane():
+    # ABC lies in z = x. K lies in the same plane but is not named in the face.
+    result = solve_descriptive("polyhedron_projection", {
+        "vertices": {"A": (0, 0, 0), "B": (10, 0, 10), "C": (0, 10, 0),
+                     "E": (0, 0, 10), "F": (10, 0, 20), "G": (0, 10, 10),
+                     "K": (2, 2, 2), "L": (2, 2, 7)},
+        "faces": [list(face) for face in ("ABC", "EFG", "ABFE", "BCGF", "CAEG")],
+        "target_views": ["left"],
+        "classify_relations": [
+            {"vertices": ["A", "K"], "face": ["C", "A", "B"]},
+            {"vertices": ["E", "F"], "face": ["A", "B", "C"]},
+            {"vertices": ["E", "L"], "face": ["A", "B", "C"]},
+        ],
+    })
+    assert result.status == SolveStatus.SOLVED, result.reason
+    candidate, = result.candidates
+    assert candidate.text_answers == {
+        "relation_0": ["线在面内"], "AK 与面 CAB": ["线在面内"],
+        "relation_1": ["平行"], "EF 与面 ABC": ["平行"],
+        "relation_2": ["相交"], "EL 与面 ABC": ["相交"],
+    }
 
 
 def test_cone_projects_named_points_and_visibility_split_polylines():

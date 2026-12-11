@@ -1,6 +1,8 @@
 """Bounded planar intersections, projected visibility, and coplanar completion."""
 from __future__ import annotations
 
+from math import isfinite
+
 import numpy as np
 
 from gongtu_v2.utils.coords import legacy_to_world_point, view_depth
@@ -177,6 +179,44 @@ def _one_bounded_face(payload, origin, direction, normals, offsets):
                                         "A different finite boundary for the other plane could change clipping and visibility and is not inferred."])
 
 
+def _completion_construction(payload, points, anchors, normal, observations):
+    """Build a level or frontal line through each vertex recovered from one view."""
+    spec = payload.get("auxiliary_line")
+    spec = spec if isinstance(spec, dict) else {}
+    length = spec.get("length")
+    if not (type(length) in (int, float) and isfinite(length) and length > 0):
+        length = None
+    ordered = dict.fromkeys([*payload.get("contour", ()), *anchors])
+    reference = [vec(anchors[name]) for name in ordered if name in anchors]
+    edges = [b - a for a, b in zip(reference, reference[1:]) if np.linalg.norm(b - a) > EPS]
+    first, *others = edges
+    projectors, lines = [], []
+    for name, views in observations.items():
+        if name in anchors or ("front" in views and "top" in views):
+            continue
+        projectors.append(name)
+        if "front" not in views and "top" not in views:
+            continue
+        if spec.get("through", name) != name:
+            continue
+        axis = {"horizontal": 2, "horizontal_line": 2, "frontal": 1, "frontal_line": 1}.get(
+            str(spec.get("type")), 2 if "front" in views else 1,
+        )
+        # Cancel the missing-axis component using another edge in the plane.
+        second = max(others, key=lambda edge: abs(edge[axis]))
+        if abs(second[axis]) > EPS:
+            direction = first - (first[axis] / second[axis]) * second
+        else:
+            direction = first if abs(first[axis]) <= EPS else second
+        if np.linalg.norm(direction) <= EPS:
+            direction = np.cross(normal, np.eye(3)[axis]) * np.linalg.norm(first)
+        start = vec(points[name])
+        end = start + (direction if length is None else length * unit(direction))
+        lines.append({"label": name, "purpose": "horizontal" if axis == 2 else "frontal",
+                      "points": [start.tolist(), end.tolist()]})
+    return {"projectors": projectors, "lines": lines}
+
+
 def coplanar_completion(payload):
     anchors = payload["anchors"]
     origin, normal = plane(list(anchors.values()))
@@ -205,6 +245,7 @@ def coplanar_completion(payload):
     contour=payload.get("contour",list(observations))
     edges=list(zip(contour,contour[1:]+contour[:1]))
     cand=candidate(points,edges)
+    cand["construction"] = _completion_construction(payload, points, anchors, normal, observations)
     # Edges whose both endpoints were already observed in a given view belong to the
     # printed context rather than newly constructed answer strokes.
     anchor_names=set(anchors)

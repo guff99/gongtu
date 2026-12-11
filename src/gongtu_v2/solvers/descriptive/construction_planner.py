@@ -17,7 +17,7 @@ METHOD_OPERATIONS = {
 USABLE_GEOMETRY = {"solved", "ambiguous", "candidate_consistent", "partial"}
 VIEWS = {"front", "top", "left", "paper", "auxiliary"}
 LINE_TYPES = {"thin_solid", "dashed", "center"}
-ROLES = {"construction", "axis", "known", "label"}
+ROLES = {"construction", "axis", "known", "label", "trace"}
 
 
 def _validate_entities(entities, seen):
