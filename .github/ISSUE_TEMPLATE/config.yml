@@ -1,6 +1,0 @@
-# 普通项目配置：交流/求助进入本仓库 Discussions；安全问题按 SECURITY.md 私下报告。
-blank_issues_enabled: false
-contact_links:
-  - name: 交流 / 求助 / 讨论
-    url: https://github.com/guff99/gongtu/discussions
-    about: 一般问题和开放讨论请进入 Discussions；具体修改确认后再建立 Issue 并关联 PR。
